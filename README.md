@@ -1,0 +1,382 @@
+Lumina — Agentic Academic OS (Personal Project)
+
+Lumina is an agentic system that observes academic schedules, reasons about constraints (attendance, time, energy), and acts proactively to protect both institutional requirements and personal goals.
+
+This repository is the living codebase for Lumina — a system designed to grow from a college MVP into a personal autonomous assistant over time.
+
+1. Why Lumina Exists
+
+College life forces students to juggle:
+
+rigid timetables
+
+attendance constraints (e.g. 75%)
+
+syllabus coverage
+
+personal learning goals (DSA, languages, skills)
+
+Existing tools are:
+
+passive (to-do lists, calendars)
+
+manual (constant planning)
+
+non-negotiating (fixed reminders)
+
+Lumina exists to negotiate time on the user’s behalf.
+
+Lumina is not a chatbot.
+Lumina is a system that notices opportunity and risk before the user does.
+
+2. What This Project Is (and Is Not)
+Lumina IS
+
+a task-oriented AI agent
+
+a stateful system with memory
+
+a proactive assistant
+
+a long-term personal project
+
+Lumina IS NOT
+
+a generic chat interface
+
+a habit streak tracker
+
+a motivation app
+
+an LLM wrapper
+
+3. Core Design Philosophy
+3.1 Agent First, Not Chat First
+
+Agents emerge from:
+
+state
+
+rules
+
+triggers
+
+reasoning
+
+Not from free-form conversation.
+
+3.2 Deterministic Core, AI at the Edge
+
+Scheduling, math, gap detection → pure Python
+
+Reasoning, explanation, negotiation → LLM via LangChain
+
+The AI thinks.
+The system decides.
+
+3.3 Proactive > Reactive
+
+Lumina should:
+
+initiate nudges
+
+warn about risks
+
+suggest actions
+
+Silence is a signal.
+
+3.4 Negotiation Over Discipline
+
+Missed goals are not failures.
+They trigger renegotiation, not punishment.
+
+4. Project Scope Strategy
+
+This project has two layers:
+
+Layer 1 — College MVP (time-boxed)
+
+finishable in ~1–1.5 months
+
+defensible in viva
+
+demo-ready
+
+Layer 2 — Personal Lumina (long-term)
+
+habit negotiation
+
+smart gap-filling
+
+deeper autonomy
+
+MCP integration later
+
+The MVP is a slice of the full system, not a separate project.
+
+5. Current Status
+
+✅ uv environment initialized
+❌ No application logic yet
+❌ No agent yet
+
+This is intentional.
+
+We build foundation → world model → intelligence → agent
+(not the other way around)
+
+6. High-Level Architecture
+Telegram Bot
+     ↓
+Command / Trigger
+     ↓
+System Logic (Python)
+     ↓
+LangChain Agent (Reasoning)
+     ↓
+Action (Message / Email / Log)
+     ↓
+Database (State)
+
+
+Key rule:
+
+LangChain never talks directly to the database.
+
+7. Core System Domains (World Model)
+
+Lumina reasons over four types of state.
+
+7.1 Academic State
+
+subjects
+
+timetable
+
+attendance records
+
+attendance thresholds
+
+syllabus metadata
+
+7.2 Temporal State
+
+current time
+
+next class
+
+free gaps between classes
+
+daily rhythm
+
+7.3 Personal Goal State (Phase 2)
+
+goals (Japanese, DSA)
+
+preferred effort
+
+minimum viable effort
+
+energy tags
+
+7.4 Interaction State
+
+last suggestion made
+
+user response (done / skip / silent)
+
+recent patterns
+
+8. The Agent Model
+
+Lumina is a task-oriented agent, not an open-ended chat agent.
+
+Agent Loop
+Observe → Reason → Act → Log → Repeat
+
+What the Agent Does
+
+decides whether an action is needed
+
+chooses which action
+
+explains why
+
+What the Agent Does NOT Do
+
+calculate attendance math
+
+query the database
+
+manage schedules directly
+
+Those stay deterministic.
+
+9. College MVP Feature Set (Frozen)
+Implemented in MVP
+
+Timetable ingestion (image → structured schedule)
+
+Calendar stored in DB
+
+Attendance logging
+
+Attendance risk prediction
+
+“Should I attend?” reasoning agent
+
+Proactive Telegram alerts
+
+(Optional) Email draft generation
+
+Explicitly Out of Scope (for now)
+
+full habit orchestration
+
+streak systems
+
+MCP servers
+
+local LLMs
+
+offline mode
+
+These remain architectural goals, not blockers.
+
+10. Smart Gap-Filler (Personal Vision)
+
+Long-term, Lumina includes a Smart Gap-Filler (not a habit tracker).
+
+Idea
+
+Instead of:
+
+“Study Japanese at 5 PM”
+
+Lumina does:
+
+“You have a 50-minute gap before DBMS. Want to do Japanese now?”
+
+Core Concepts
+
+detect idle gaps ≥ configurable threshold
+
+assign goals based on energy & time
+
+renegotiate when schedules change
+
+scale effort down when busy
+
+For MVP, only gap detection + nudge is needed.
+
+11. Role of LangChain
+
+LangChain is used deliberately and minimally.
+
+LangChain is used for:
+
+decision reasoning
+
+natural language explanation
+
+negotiation phrasing
+
+LangChain is NOT used for:
+
+database access
+
+scheduling logic
+
+control flow
+
+LangChain thinks. Python executes.
+
+12. Technology Stack (Evolving)
+Current
+
+Python
+
+uv for environment & dependency management
+
+FastAPI
+
+Telegram Bot API
+
+SQL (SQLite → Neon Postgres)
+
+LangChain (later phase)
+
+Future (Optional)
+
+MCP
+
+Local SLMs
+
+Web dashboard
+
+Multi-agent coordination
+
+13. Development Order (Important)
+
+This project must be built in this order:
+
+Infrastructure (done: uv)
+
+Data models (timetable, attendance)
+
+Deterministic logic (math, gap detection)
+
+First agent (LangChain)
+
+Proactive triggers
+
+Habit negotiation (later)
+
+Skipping steps leads to fake agents.
+
+14. How to Work on This Project
+
+Build slowly
+
+Commit often
+
+Prefer clarity over cleverness
+
+Never let AI logic hide system behavior
+
+This is a thinking system, not a demo.
+
+15. Definition of Success (Personal)
+
+Lumina is successful when:
+
+you don’t plan manually
+
+you don’t accidentally cross attendance limits
+
+you study during gaps without thinking
+
+Lumina fades into the background
+
+The best version of Lumina is invisible.
+
+16. Final Note to Future You
+
+If you come back here feeling:
+
+overwhelmed
+
+tempted to rewrite everything
+
+unsure why this exists
+
+Remember:
+
+you are learning how real AI systems are designed
+
+not how to call APIs
+
+not how to prompt LLMs
+
+This skill compounds.

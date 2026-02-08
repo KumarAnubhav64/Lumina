@@ -1,0 +1,17 @@
+[project]
+name = "lumina"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "alembic>=1.18.3",
+    "fastapi>=0.128.4",
+    "psycopg2-binary>=2.9.11",
+    "pydantic>=2.12.5",
+    "python-dotenv>=1.2.1",
+    "python-telegram-bot==20.7",
+    "requests>=2.32.5",
+    "sqlalchemy[asyncio]>=2.0.46",
+    "uvicorn>=0.40.0",
+]
