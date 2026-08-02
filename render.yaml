@@ -14,7 +14,8 @@ services:
     name: lumina
     runtime: python
     plan: free
-    pythonVersion: 3.11.11
+    # Python version is pinned by the repo's .python-version file (3.11) —
+    # Render has no pythonVersion blueprint field.
     buildCommand: pip install -r requirements.txt
     preDeployCommand: alembic upgrade head # idempotent — applies any pending schema migrations
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
