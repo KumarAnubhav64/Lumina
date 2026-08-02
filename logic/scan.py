@@ -159,15 +159,16 @@ def _clean_optional(value: object) -> str | None:
 # Codes occasionally come back with the cell's lab label glued on
 # ('CS-3101 Lab1', 'CS-3105 Labl') — strip it so subject identity (and
 # matching against stored subjects in apply_timetable) stays stable
-# across scans of the same timetable.
-_LAB_ORDINAL_RE = re.compile(r"\s*(?:lab\s*\d*|labl)\s*$", re.IGNORECASE)
+# across scans of the same timetable. The separator is required so a
+# legitimate code like 'CS3101LAB' is never mangled.
+_LAB_ORDINAL_RE = re.compile(r"\s+(?:lab\s*\d*|labl)\s*$", re.IGNORECASE)
 
 
 def _normalize_code(value: object) -> str | None:
     code = _clean_optional(value)
     if code is None:
         return None
-    return _LAB_ORDINAL_RE.sub("", code).strip()
+    return _LAB_ORDINAL_RE.sub("", code).strip() or None
 
 
 def parse_timetable_json(raw: str) -> ParsedTimetable:
