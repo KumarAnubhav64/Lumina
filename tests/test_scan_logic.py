@@ -128,3 +128,16 @@ class TestParseTimetableJson:
         # Both times before noon — a genuinely reversed slot must still error.
         with pytest.raises(ValueError, match="before start"):
             parse_timetable_json('{"slots": [%s]}' % slot(start="10:00", end="09:00"))
+
+    def test_strips_lab_ordinal_from_code(self):
+        # The vision model glues the cell's lab label onto the code
+        # ('CS-3101 Lab1', 'CS-3105 Labl') — identity must stay stable.
+        for raw_code, expected in [("CS-3101 Lab1", "CS-3101"), ("CS-3105 Labl", "CS-3105")]:
+            parsed = parse_timetable_json('{"slots": [%s]}' % slot(code=raw_code))
+            assert parsed.slots[0].code == expected, raw_code
+            assert {s.code for s in parsed.subjects} == {expected}
+
+    def test_code_with_lab_implies_lab_flag(self):
+        parsed = parse_timetable_json('{"slots": [%s]}' % slot(code="CS-3101 Lab1"))
+        assert parsed.slots[0].is_lab is True
+        assert parsed.slots[0].code == "CS-3101"

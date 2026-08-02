@@ -156,6 +156,20 @@ def _clean_optional(value: object) -> str | None:
     return text or None
 
 
+# Codes occasionally come back with the cell's lab label glued on
+# ('CS-3101 Lab1', 'CS-3105 Labl') — strip it so subject identity (and
+# matching against stored subjects in apply_timetable) stays stable
+# across scans of the same timetable.
+_LAB_ORDINAL_RE = re.compile(r"\s*(?:lab\s*\d*|labl)\s*$", re.IGNORECASE)
+
+
+def _normalize_code(value: object) -> str | None:
+    code = _clean_optional(value)
+    if code is None:
+        return None
+    return _LAB_ORDINAL_RE.sub("", code).strip()
+
+
 def parse_timetable_json(raw: str) -> ParsedTimetable:
     """Parse raw model output into a validated ParsedTimetable.
 
@@ -184,7 +198,8 @@ def parse_timetable_json(raw: str) -> ParsedTimetable:
         subject_name = _clean_optional(entry.get("subject"))
         if subject_name is None:
             raise ValueError("each slot needs a 'subject' name")
-        code = _clean_optional(entry.get("code"))
+        code_raw = _clean_optional(entry.get("code"))
+        code = _normalize_code(entry.get("code"))
         start = _normalize_time(entry.get("start"), "start")
         end = _normalize_time(entry.get("end"), "end")
         if end <= start and start >= time(12, 0) and end < time(12, 0):
@@ -193,6 +208,11 @@ def parse_timetable_json(raw: str) -> ParsedTimetable:
             end = time(end.hour + 12, end.minute)
         if end <= start:
             raise ValueError(f"slot {subject_name} has end {end} before start {start}")
+        # If the code itself says "lab" ("CS-3101 Lab1"), treat the slot as a
+        # lab even when the model forgot the lab flag.
+        is_lab = _parse_bool(entry.get("lab")) or bool(
+            code_raw and "lab" in code_raw.lower()
+        )
         slot = ParsedSlot(
             day=day,
             subject=subject_name,
@@ -200,7 +220,7 @@ def parse_timetable_json(raw: str) -> ParsedTimetable:
             start=start,
             end=end,
             room=_clean_optional(entry.get("room")),
-            is_lab=_parse_bool(entry.get("lab")),
+            is_lab=is_lab,
         )
         subject_key = (code or "").upper() or subject_name.lower()
         dedupe_key = (day, start, end, subject_key)

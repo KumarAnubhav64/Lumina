@@ -91,6 +91,39 @@ class TestScanMessages:
         assert "Subjects (1)" in text and "DBMS (DBMS301)" in text
         assert "replaces the current timetable (1 slots)" in text
         assert "New subjects to create: DBMS" in text
+        # The schedule (with times) must be visible for verification.
+        assert "📅 Schedule:" in text and "Monday" in text
+        assert "09:00-10:00 DBMS (DBMS301)" in text
+
+    def test_preview_shows_times_grouped_by_day_with_lab_marker(self):
+        parsed = parse_timetable_json(
+            '{"slots": ['
+            '{"day": "MONDAY", "subject": "DBMS", "code": "CS-3001", "start": "10:00", "end": "10:55"},'
+            '{"day": "MONDAY", "subject": "DBMS Lab", "code": "CS-3101 Lab1", "start": "14:30", "end": "16:25"},'
+            '{"day": "TUESDAY", "subject": "Comp Arch", "code": "CS-3007", "start": "09:00", "end": "09:55"}'
+            ']}'
+        )
+        preview = ScanPreview(existing_slots=0, new_subjects=(), slot_count=3)
+        text = messages.scan_preview_text(parsed, preview)
+        assert "10:00-10:55 DBMS (CS-3001)" in text
+        assert "14:30-16:25 DBMS Lab 🧪 (CS-3101)" in text  # lab marker + normalized code
+        assert "09:00-09:55 Comp Arch (CS-3007)" in text
+        assert text.index("Monday") < text.index("Tuesday")
+
+    def test_preview_flags_same_name_for_multiple_codes(self):
+        # The exact pathology seen on the real photo: CS-3101 and CS-3105 both
+        # resolved to 'Computer Graphics Lab'.
+        parsed = parse_timetable_json(
+            '{"slots": ['
+            '{"day": "MONDAY", "subject": "Computer Graphics Lab", "code": "CS-3101 Lab1", "start": "14:30", "end": "16:25"},'
+            '{"day": "WEDNESDAY", "subject": "Computer Graphics Lab", "code": "CS-3105 Labl", "start": "14:30", "end": "16:25"}'
+            ']}'
+        )
+        preview = ScanPreview(existing_slots=0, new_subjects=(), slot_count=2)
+        text = messages.scan_preview_text(parsed, preview)
+        assert "one name was read for multiple codes" in text.lower()
+        assert "Computer Graphics Lab" in text
+        assert "CS-3101" in text and "CS-3105" in text
 
     def test_preview_without_replace_warning_when_empty(self):
         parsed = parse_timetable_json(

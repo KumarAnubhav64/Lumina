@@ -80,15 +80,45 @@ def scan_instructions_text() -> str:
 
 
 def scan_preview_text(parsed: ParsedTimetable, preview: ScanPreview) -> str:
-    subject_lines = "\n".join(
-        f"  {s.name}" + (f" ({s.code})" if s.code else "") for s in parsed.subjects
-    )
+    """Preview what a scan would write — including the full day/time schedule
+    (the vision model reads times too, and you should eyeball them before
+    tapping Apply). ParsedTimetable slots are already day-then-start sorted.
+    """
     lines = [
         "📋 I read this from your photo:",
-        f"Subjects ({len(parsed.subjects)}):",
-        subject_lines,
         f"Weekly classes: {preview.slot_count}",
+        "",
+        "📅 Schedule:",
     ]
+    current_day: str | None = None
+    for slot in parsed.slots:
+        if slot.day != current_day:
+            current_day = slot.day
+            lines.append(current_day.title())
+        lab = " 🧪" if slot.is_lab else ""
+        code = f" ({slot.code})" if slot.code else ""
+        lines.append(
+            f"  {slot.start.strftime('%H:%M')}-{slot.end.strftime('%H:%M')} "
+            f"{slot.subject}{lab}{code}"
+        )
+    lines.append("")
+    lines.append(f"Subjects ({len(parsed.subjects)}):")
+    lines.extend(
+        f"  {s.name}" + (f" ({s.code})" if s.code else "") for s in parsed.subjects
+    )
+    # The vision model sometimes resolves two different codes to the same
+    # name (e.g. CS-3101 and CS-3105 both read as 'Computer Graphics Lab').
+    # Flag it so the user double-checks before applying.
+    by_name: dict[str, set[str]] = {}
+    for s in parsed.subjects:
+        by_name.setdefault(s.name, set()).add(s.code or "")
+    dupes = sorted(name for name, codes in by_name.items() if len(codes) > 1)
+    if dupes:
+        lines.append(
+            "⚠️ One name was read for multiple codes: "
+            + ", ".join(dupes)
+            + " — check before applying."
+        )
     if preview.new_subjects:
         lines.append("🆕 New subjects to create: " + ", ".join(preview.new_subjects))
     if preview.existing_slots:
