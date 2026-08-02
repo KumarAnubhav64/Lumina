@@ -6,6 +6,7 @@ rules beyond the allowlist.
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 
 from telegram import Update
@@ -21,6 +22,12 @@ from logic.attendance import attendance_snapshot
 from logic.gaps import current_class, current_gap, find_gaps, next_class
 from models.academic import AttendanceLog, AttendanceStatus, Subject
 from services.assistant_service import add_message, build_world_state, recent_messages
+from services.activity_service import (
+    add_activity as create_activity,
+    list_activities,
+    plan_for_day,
+    remove_activity as delete_activity,
+)
 from services.attendance_service import counts_for_subject, find_subject, risk_report
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
 from services.timetable_service import (
@@ -63,6 +70,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     now = datetime.now().time()
     with SessionLocal() as db:
         entries = entries_for_date(db, today)
+        plan = plan_for_day(db, today)
     slots = slots_for_entries(entries)
     cls = current_class(slots, now)
     gap = current_gap(slots, now)
@@ -70,7 +78,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     in_class = entry_for_slot(entries, cls) if cls else None
     upcoming = entry_for_slot(entries, nxt) if nxt else None
     await update.effective_message.reply_text(
-        messages.day_status_text(entries, find_gaps(slots), now, in_class, gap, upcoming)
+        messages.day_status_text(entries, find_gaps(slots), now, in_class, gap, upcoming, plan)
     )
 
 
@@ -165,6 +173,74 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.effective_message.reply_text(
         messages.scan_preview_text(parsed, preview),
         reply_markup=messages.scan_preview_markup(),
+    )
+
+
+_DURATION_RE = re.compile(r"^(\d+)(h|hr|hrs|min|m)?$", re.IGNORECASE)
+
+
+def _parse_duration(raw: str) -> int | None:
+    """Parse '4h' → 240, '30min'/'30m' → 30, '90' → 90; None on garbage."""
+    match = _DURATION_RE.match(raw.strip().lower())
+    if match is None:
+        return None
+    value, unit = int(match.group(1)), (match.group(2) or "")
+    if unit in ("h", "hr", "hrs"):
+        return value * 60
+    return value  # bare minutes, 'min', or 'm'
+
+
+async def add_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Slice H: add a daily goal — /add DSA 4h, /add Japanese 30min."""
+    if not await _authorized(update):
+        return
+    if not context.args:
+        await update.effective_message.reply_text(messages.activity_usage_text())
+        return
+    *name_parts, duration_raw = context.args
+    minutes = _parse_duration(duration_raw)
+    if minutes is None or not name_parts:
+        await update.effective_message.reply_text(messages.activity_usage_text())
+        return
+    name = " ".join(name_parts).strip()
+    with SessionLocal() as db:
+        try:
+            activity = create_activity(db, name, minutes)
+        except ValueError as exc:
+            await update.effective_message.reply_text(str(exc))
+            return
+        plan = plan_for_day(db, date.today())
+    await update.effective_message.reply_text(
+        messages.activity_added_text(activity.name, activity.minutes_per_day)
+        + "\n\n"
+        + messages.activity_plan_text(plan)
+    )
+
+
+async def activities(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Slice H: list daily goals + today's plan."""
+    if not await _authorized(update):
+        return
+    with SessionLocal() as db:
+        goals = list_activities(db)
+        plan = plan_for_day(db, date.today())
+    await update.effective_message.reply_text(
+        messages.activity_list_text(goals) + "\n\n" + messages.activity_plan_text(plan)
+    )
+
+
+async def remove_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Slice H: delete a daily goal — /remove DSA."""
+    if not await _authorized(update):
+        return
+    name = " ".join(context.args).strip()
+    if not name:
+        await update.effective_message.reply_text("Usage: /remove <name> — e.g. /remove DSA")
+        return
+    with SessionLocal() as db:
+        removed = delete_activity(db, name)
+    await update.effective_message.reply_text(
+        messages.activity_removed_text(name) if removed else f"No daily goal named '{name}'."
     )
 
 

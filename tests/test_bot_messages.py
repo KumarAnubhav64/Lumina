@@ -147,6 +147,47 @@ class TestScanMessages:
         assert data == ["scan:apply", "scan:retry", "scan:cancel"]
 
 
+class TestActivityMessages:
+    def test_plan_text_with_sessions(self):
+        from logic.scheduling import ActivityPlan, PlannedSession
+
+        plan = ActivityPlan(
+            sessions=(
+                PlannedSession("Japanese", time(9, 55), time(10, 25), 30),
+                PlannedSession("DSA", time(16, 25), time(20, 25), 240),
+            ),
+            unscheduled=(),
+        )
+        text = messages.activity_plan_text(plan)
+        assert "09:55-10:25 Japanese (30m)" in text
+        assert "16:25-20:25 DSA (4h)" in text
+
+    def test_plan_text_reports_unscheduled(self):
+        from logic.scheduling import ActivityPlan
+
+        text = messages.activity_plan_text(ActivityPlan(sessions=(), unscheduled=(("DSA", 25),)))
+        assert "DSA: 25m didn't fit" in text
+
+    def test_day_status_includes_plan_when_given(self):
+        from logic.scheduling import ActivityPlan, PlannedSession
+
+        plan = ActivityPlan(
+            sessions=(PlannedSession("DSA", time(16, 25), time(20, 25), 240),),
+            unscheduled=(),
+        )
+        text = messages.day_status_text([], [], time(10, 0), None, None, None, plan)
+        assert "Today's plan:" in text
+        assert "16:25-20:25 DSA (4h)" in text
+
+    def test_day_status_without_plan_has_no_plan_section(self):
+        text = messages.day_status_text([], [], time(10, 0), None, None, None)
+        assert "Today's plan:" not in text
+
+    def test_added_and_usage_text(self):
+        assert "4h" in messages.activity_added_text("DSA", 240)
+        assert "/add DSA 4h" in messages.activity_usage_text()
+
+
 class TestDayStatusText:
     def test_free_gap(self):
         from services.timetable_service import TimetableEntry

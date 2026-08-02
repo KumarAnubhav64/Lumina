@@ -22,6 +22,7 @@ from app.config import settings
 from models.base import Base
 from models.academic import Subject, TimetableSlot, AttendanceLog # Import models to register them
 from models.bot import BotState, InteractionLog # Import models to register them
+from models.activity import DailyActivity  # Import models to register them
 
 target_metadata = Base.metadata
 

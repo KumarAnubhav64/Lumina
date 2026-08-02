@@ -13,6 +13,7 @@ from app.db import SessionLocal
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_gap, find_gaps, next_class
 from models.academic import Subject
+from services.activity_service import add_activity, list_activities, plan_for_day, remove_activity
 from services.assistant_service import build_world_state
 from services.attendance_service import counts_for_subject, find_subject, risk_report
 from services.scan_service import ScanError, extract_timetable, match_subjects
@@ -122,6 +123,11 @@ class AskRequest(BaseModel):
     question: str
 
 
+class ActivityRequest(BaseModel):
+    name: str
+    minutes_per_day: int
+
+
 @app.post("/api/timetable/scan")
 def timetable_scan(request: ScanRequest):
     """Preview a timetable photo scan (Slice F) — vision extraction, no write.
@@ -172,6 +178,64 @@ async def api_ask(request: AskRequest):
         world_state = build_world_state(db, datetime.now().time())
     answer = await answer_question(question, world_state)
     return {"question": question, "answer": answer}
+
+
+@app.get("/api/activities")
+def activities_list():
+    """Daily activity goals (Slice H)."""
+    with SessionLocal() as db:
+        return {
+            "activities": [
+                {"name": a.name, "minutes_per_day": a.minutes_per_day} for a in list_activities(db)
+            ]
+        }
+
+
+@app.post("/api/activities")
+def activities_create(request: ActivityRequest):
+    """Add a daily goal, e.g. {"name": "DSA", "minutes_per_day": 240}."""
+    with SessionLocal() as db:
+        try:
+            activity = add_activity(db, request.name, request.minutes_per_day)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"name": activity.name, "minutes_per_day": activity.minutes_per_day}
+
+
+@app.delete("/api/activities/{name}")
+def activities_delete(name: str):
+    """Delete a daily goal."""
+    with SessionLocal() as db:
+        if not remove_activity(db, name):
+            raise HTTPException(status_code=404, detail=f"No daily goal named '{name}'")
+    return {"deleted": name}
+
+
+@app.get("/api/activities/plan")
+def activities_plan(date_str: str | None = None):
+    """Today's deterministic plan: activities scheduled into free gaps.
+
+    `date_str` must be YYYY-MM-DD (defaults to today).
+    """
+    try:
+        day = date.fromisoformat(date_str) if date_str else date.today()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date, expected YYYY-MM-DD")
+    with SessionLocal() as db:
+        plan = plan_for_day(db, day)
+    return {
+        "date": day.isoformat(),
+        "sessions": [
+            {
+                "activity": s.activity,
+                "start": s.start.isoformat(),
+                "end": s.end.isoformat(),
+                "minutes": s.minutes,
+            }
+            for s in plan.sessions
+        ],
+        "unscheduled": [{"activity": n, "minutes": m} for n, m in plan.unscheduled],
+    }
 
 
 @app.get("/api/timetable/gaps")

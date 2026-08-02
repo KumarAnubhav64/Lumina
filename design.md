@@ -127,7 +127,10 @@ The MVP is a slice of the full system, not a separate project.
 ✅ Explain agent (LangChain + Groq): /why + explain API, template fallback
 ✅ Timetable ingestion from photo (/scan): Groq vision → deterministic parse → confirm → DB
 ✅ Read-only Q&A (/ask): conversational answers over computed facts, with conversation memory
-✅ Deployment — Render free blueprint (webhook mode + keep-alive), guide in README; go-live pending GitHub push
+✅ Deployment — Render free blueprint (webhook mode + keep-alive), guide in README; GitHub push done
+✅ Daily activity goals (/add DSA 4h): deterministic scheduling into free gaps (between-class gaps first, evening overflow), gap nudge suggests the scheduled activity
+
+This is intentional.
 
 This is intentional.
 
@@ -286,6 +289,8 @@ nudge once per gap, with one suggested goal (seeded: DSA, Japanese, revision)
 
 1-tap response (do / skip) — no chat required
 
+Slice H upgrades the suggestion: the user's own daily goals (e.g. /add DSA 4h) are deterministically scheduled into the free gaps (largest gap first, end-of-day overflow) and the nudge names the actual session — "DSA — 1h" — not a guess.
+
 Phase 2
 
 assign goals based on energy & time
@@ -384,6 +389,8 @@ Slice F — timetable ingestion from photo: vision extraction (qwen/qwen3.6-27b)
 Slice G — read-only /ask assistant: conversation memory (conversation_messages), world-state rendering, deterministic digest fallback
 
 Deployment — bot + API on Render free tier: FastAPI lifespan starts the bot in webhook mode, /healthz keep-alive via UptimeRobot; Neon + Groq stay managed ($0 total)
+
+Slice H — daily activity goals: /add <name> <duration> → deterministic scheduling into free gaps (between-class gaps first, end-of-day overflow), /activities plan, gap nudge suggests the scheduled activity
 
 Habit negotiation (later)
 

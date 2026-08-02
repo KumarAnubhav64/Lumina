@@ -22,8 +22,10 @@ from sqlalchemy.orm import Session
 
 from logic.attendance import RiskTier
 from logic.gaps import find_gaps
+from logic.scheduling import format_minutes
 from models.academic import AttendanceLog, TimetableSlot
 from models.bot import BotState, InteractionLog
+from services.activity_service import plan_for_day
 from services.attendance_service import risk_report
 from services.timetable_service import entries_for_date, slots_for_entries, weekday_for_date
 
@@ -197,7 +199,21 @@ def due_gap_nudges(db: Session, now: datetime) -> list[GapNudge]:
         if _has_event(db, EVENT_GAP_NUDGE, key):
             continue
         following = next((e for e in entries if e.start == gap.end), None)
+        # Prefer a scheduled activity session that starts inside this gap
+        # (Slice H) — the nudge then says exactly what to do, not a guess.
         suggestion = SUGGESTED_GOALS[gap.start.hour % len(SUGGESTED_GOALS)]
+        # Only suggest a session that hasn't already ended — a nudge at 10:35
+        # must not recommend the 10:00-10:30 Japanese session.
+        session = next(
+            (
+                s
+                for s in plan_for_day(db, today).sessions
+                if gap.start <= s.start < gap.end and s.end > now.time()
+            ),
+            None,
+        )
+        if session is not None:
+            suggestion = f"{session.activity} ({format_minutes(session.minutes)})"
         return [
             GapNudge(
                 day=today,

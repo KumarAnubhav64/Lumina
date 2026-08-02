@@ -160,6 +160,39 @@ class TestGapNudges:
         mark_nudge_sent(db, nudges[0])
         assert due_gap_nudges(db, now) == []
 
+    def test_nudge_suggests_scheduled_activity(self, db):
+        from models.activity import DailyActivity
+
+        # Seeds: classes 09:00-10:00 and 11:00-12:00 → gap 10:00-11:00 (60 min).
+        # Gaps fill before the evening window, so DSA's first session starts
+        # right at 10:00 — the nudge must say exactly that, not a guess.
+        self._seed(db)
+        db.add(DailyActivity(name="DSA", minutes_per_day=240))
+        db.add(DailyActivity(name="Japanese", minutes_per_day=30))
+        db.commit()
+        now = datetime(2026, 8, 3, 10, 30)
+        nudges = due_gap_nudges(db, now)
+        assert len(nudges) == 1
+        assert nudges[0].suggestion == "DSA (1h)"
+
+    def test_nudge_falls_back_to_goals_without_activities(self, db):
+        self._seed(db)
+        now = datetime(2026, 8, 3, 10, 30)
+        nudges = due_gap_nudges(db, now)
+        assert nudges[0].suggestion in triggers.SUGGESTED_GOALS
+
+    def test_nudge_does_not_suggest_ended_session(self, db):
+        from models.activity import DailyActivity
+
+        # Japanese (30 min) schedules into the 10:00-11:00 gap as 10:00-10:30.
+        # A nudge at 10:35 must not recommend a session that already ended.
+        self._seed(db)
+        db.add(DailyActivity(name="Japanese", minutes_per_day=30))
+        db.commit()
+        nudges = due_gap_nudges(db, datetime(2026, 8, 3, 10, 35))
+        assert len(nudges) == 1
+        assert nudges[0].suggestion in triggers.SUGGESTED_GOALS
+
 
 class TestRiskAlert:
     def _seed_critical(self, db):

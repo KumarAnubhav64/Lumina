@@ -18,6 +18,7 @@ Lumina is **not a chatbot** — it's a task-oriented agent that notices opportun
 | **Slice E** — LangChain + Groq agent (explains options, never decides) | ✅ |
 | **Slice F** — timetable from photo (`/scan`, vision extraction → confirm → DB) | ✅ |
 | **Slice G** — read-only `/ask` (conversational Q&A over computed facts, with memory) | ✅ |
+| **Slice H** — daily activity goals (`/add DSA 4h`), scheduled deterministically into free gaps | ✅ |
 | **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
@@ -35,7 +36,7 @@ services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (186 tests)
+tests/        pytest suite (218 tests)
 ```
 
 ## Setup
@@ -88,7 +89,7 @@ What it does (all deterministic — no LLM):
 - **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
 - **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
-Commands: `/start`, `/report`, `/status`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`
+Commands: `/start`, `/report`, `/status`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration>`, `/activities`, `/remove <name>`
 
 ### Slice F — timetable from a photo
 
@@ -133,6 +134,27 @@ instructed to use only those facts, never to compute, and to refuse any
 action (logging, changing, deleting). Without a `GROQ_API_KEY` it falls
 back to a deterministic digest. Also exposed as `POST /api/ask`
 (stateless — stores nothing, writes nothing).
+
+### Slice H — daily activity goals
+
+`/add DSA 4h` (or `/add Japanese 30min`) stores a personal daily goal —
+*self-study*, not a class: no attendance is tracked. The deterministic
+core then schedules every goal into the day's free gaps (`/activities`
+shows today's plan): **between-class gaps fill first** (largest first —
+that's where the gap nudges fire), with the end-of-day window
+(last class → 22:00) as overflow. Anything that still doesn't fit is
+reported, never invented. The gap nudge names the scheduled session
+("DSA — 1h") instead of guessing. Also exposed via
+`GET /api/activities`, `POST /api/activities`, `DELETE /api/activities/{name}`,
+and `GET /api/activities/plan`.
+
+Example (real Monday):
+
+```
+09:55-13:30  DSA (215 min)   ← between-class gap
+16:25-16:50  DSA (25 min)    ← overflow
+16:50-17:20  Japanese (30 min)
+```
 
 ### Slice E — the LLM explainer
 

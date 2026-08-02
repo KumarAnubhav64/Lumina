@@ -7,6 +7,7 @@ from models.base import Base
 # Import models so they register on Base.metadata.
 from models import academic  # noqa: F401
 from models import bot  # noqa: F401
+from models import activity  # noqa: F401
 
 
 @pytest.fixture()
