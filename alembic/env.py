@@ -21,6 +21,7 @@ if config.config_file_name is not None:
 from app.config import settings
 from models.base import Base
 from models.academic import Subject, TimetableSlot, AttendanceLog # Import models to register them
+from models.bot import BotState, InteractionLog # Import models to register them
 
 target_metadata = Base.metadata
 

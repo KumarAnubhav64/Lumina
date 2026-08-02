@@ -23,6 +23,19 @@ class SubjectRisk:
     snapshot: AttendanceSnapshot
 
 
+def find_subject(db: Session, arg: str) -> Subject | None:
+    """Case-insensitive match of a subject by name or code."""
+    needle = arg.strip().lower()
+    return next(
+        (
+            s
+            for s in db.query(Subject).all()
+            if s.name.lower() == needle or s.code.lower() == needle
+        ),
+        None,
+    )
+
+
 def counts_for_subject(db: Session, subject: Subject) -> tuple[int, int]:
     """(present, held) — held counts PRESENT + ABSENT only; CANCELLED/EXCUSED don't count."""
     logs = db.query(AttendanceLog).filter(AttendanceLog.subject_id == subject.id).all()

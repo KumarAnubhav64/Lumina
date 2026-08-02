@@ -1,6 +1,6 @@
 from datetime import time, date
 from typing import Optional
-from sqlalchemy import String, Integer, Time, Date, ForeignKey, Enum, Boolean, Float
+from sqlalchemy import String, Integer, Time, Date, ForeignKey, Enum, Boolean, Float, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 import enum
 from models.base import Base
@@ -55,6 +55,7 @@ class TimetableSlot(Base):
 
 class AttendanceLog(Base):
     __tablename__ = "attendance_logs"
+    __table_args__ = (UniqueConstraint("subject_id", "date", name="uq_attendance_subject_date"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"), nullable=False)

@@ -118,12 +118,14 @@ The MVP is a slice of the full system, not a separate project.
 5. Current Status
 
 ✅ uv environment initialized
-✅ Data models (subjects, timetable_slots, attendance_logs)
-✅ Alembic migration applied to Neon Postgres
-✅ FastAPI skeleton + config (.env: DATABASE_URL, TELEGRAM_BOT_TOKEN)
-❌ Deterministic logic (attendance math, gap detection) — next
-❌ Agent (LangChain + Groq)
-❌ Telegram bot / proactive triggers
+✅ Data models (subjects, timetable_slots, attendance_logs) + bot state
+✅ Alembic migrations applied to Neon Postgres
+✅ FastAPI skeleton + API endpoints (risk report, gaps)
+✅ Deterministic logic (attendance math, gap detection)
+✅ Services layer + demo CLI + seed script
+✅ Telegram bot (1-tap attendance logging + nudge-disciplined triggers)
+✅ Explain agent (LangChain + Groq): /why + explain API, template fallback
+❌ Deployment — next
 
 This is intentional.
 

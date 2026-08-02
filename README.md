@@ -1,382 +1,115 @@
-Lumina — Agentic Academic OS (Personal Project)
+# Lumina — Agentic Academic OS
 
 Lumina is an agentic system that observes academic schedules, reasons about constraints (attendance, time, energy), and acts proactively to protect both institutional requirements and personal goals.
 
-This repository is the living codebase for Lumina — a system designed to grow from a college MVP into a personal autonomous assistant over time.
+Lumina is **not a chatbot** — it's a task-oriented agent that notices opportunity and risk before you do.
+
+> Full design philosophy, architecture, and roadmap live in [`design.md`](design.md) — this README is the practical, current guide.
+
+## Current status
+
+| Phase | Status |
+| --- | --- |
+| uv environment + data models (subjects, timetable, attendance) + Alembic migration on Neon | ✅ |
+| **Slice A** — deterministic attendance math (bunk allowance, recovery, risk tiers) | ✅ |
+| **Slice B** — deterministic free-gap detection | ✅ |
+| **Slice C** — services layer, seed script, demo CLI, FastAPI endpoints | ✅ |
+| **Slice D** — Telegram bot (1-tap attendance logging, proactive alerts) | ✅ |
+| **Slice E** — LangChain + Groq agent (explains options, never decides) | ✅ |
+| Deployment (cheap host; Neon + Groq stay managed) | ⏳ next |
 
-1. Why Lumina Exists
+The deterministic core is **complete and demoable** — no LLM required for anything above.
 
-College life forces students to juggle:
+## Tech stack
 
-rigid timetables
+Python 3.11 · [uv](https://docs.astral.sh/uv/) · FastAPI · SQLAlchemy 2 + Alembic · Neon Postgres · python-telegram-bot (Slice D) · LangChain + [Groq](https://console.groq.com) via `langchain-groq` (Slice E)
 
-attendance constraints (e.g. 75%)
+## Project structure
 
-syllabus coverage
+```
+app/          FastAPI app, config, DB session
+logic/        Pure, deterministic functions (attendance math, gap detection) — no DB, no I/O
+services/     The only layer that touches the DB: maps ORM rows → logic types
+models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
+scripts/      seed_demo.py (demo data) and demo.py (CLI report)
+alembic/      Schema migrations
+tests/        pytest suite (86 tests)
+```
 
-personal learning goals (DSA, languages, skills)
+## Setup
 
-Existing tools are:
+```bash
+uv sync                          # create the environment (Python 3.11)
+# create a .env with the variables below (never commit it — it's gitignored)
+uv run alembic upgrade head      # apply migrations to the database
+```
 
-passive (to-do lists, calendars)
+Required environment variables (`.env`):
 
-manual (constant planning)
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Neon Postgres connection string |
+| `TELEGRAM_BOT_TOKEN` | Bot token from @BotFather (needed for Slice D) |
+| `GROQ_API_KEY` | Groq API key from console.groq.com (needed for Slice E) |
+| `ALLOWED_CHAT_IDS` | Comma-separated Telegram user ids allowed to use the bot (e.g. `123456789`) |
 
-non-negotiating (fixed reminders)
+## Run the demo
 
-Lumina exists to negotiate time on the user’s behalf.
+```bash
+# 1. Seed demo data (4 subjects, weekly timetable, attendance history tuned to
+#    show all three risk tiers + the recovery cliff). Wipes the demo tables.
+uv run python scripts/seed_demo.py --yes
 
-Lumina is not a chatbot.
-Lumina is a system that notices opportunity and risk before the user does.
+# 2. Attendance risk report + a day's gaps (default: today)
+uv run python scripts/demo.py
+uv run python scripts/demo.py --date 2026-08-03
 
-2. What This Project Is (and Is Not)
-Lumina IS
+# 3. API
+uv run uvicorn app.main:app --reload
+#   GET http://127.0.0.1:8000/api/attendance/risk
+#   GET http://127.0.0.1:8000/api/timetable/gaps?date_str=2026-08-03
 
-a task-oriented AI agent
+# 4. Tests
+uv run pytest
+```
 
-a stateful system with memory
+## Run the bot (Slice D)
 
-a proactive assistant
+```bash
+# add your Telegram user id to .env: ALLOWED_CHAT_IDS=<your numeric id>
+uv run python -m bot.main
+```
 
-a long-term personal project
+What it does (all deterministic — no LLM):
+- **1-tap attendance logging** — a few minutes after each class ends, it sends inline buttons (✅ Present / ❌ Absent / ↪ Cancelled); one tap logs it
+- **Gap nudges** — suggests something to do when you're in a ≥30-min free gap
+- **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
+- **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
-Lumina IS NOT
+Commands: `/start`, `/report`, `/status`, `/silent on|off`, `/why <subject>`
 
-a generic chat interface
+### Slice E — the LLM explainer
 
-a habit streak tracker
+`/why DBMS` (or `GET /api/attendance/explain?subject=DBMS`) asks the agent
+whether to attend: the deterministic core computes the facts, the LLM
+(`llama-3.3-70b-versatile` via `langchain-groq`, temperature 0) phrases the
+recommendation. The LLM **never computes or touches the database** (§11).
+Without a `GROQ_API_KEY` it falls back to a deterministic template, so it
+works out of the box.
 
-a motivation app
+Example CLI output — note the recovery-cliff column, the product's hero insight:
 
-an LLM wrapper
+```
+DBMS      40  30  75.0%  🟡 WARNING   0   0  skip 1 -> 3
+DSA       40  36  90.0%  🟢 SAFE      8   0  skip 1 -> 0
+Networks  40  20  50.0%  🔴 CRITICAL  0  40  skip 1 -> 43
+Gaps: 10:00-11:00 (60 min) before DSA | 12:00-14:00 (120 min) before Networks
+```
 
-3. Core Design Philosophy
-3.1 Agent First, Not Chat First
+## Roadmap
 
-Agents emerge from:
+1. **Slice D** — Telegram bot: 1-tap attendance logging (inline buttons), nudge-disciplined proactive alerts
+2. **Slice E** — LangChain + Groq agent that explains the deterministic options (`llama-3.3-70b-versatile` reasoning, `llama-3.1-8b-instant` nudges, `qwen/qwen3.6-27b` vision for timetable photos)
+3. **Deployment** — bot + API on a cheap host (Render / Railway / Fly.io)
 
-state
-
-rules
-
-triggers
-
-reasoning
-
-Not from free-form conversation.
-
-3.2 Deterministic Core, AI at the Edge
-
-Scheduling, math, gap detection → pure Python
-
-Reasoning, explanation, negotiation → LLM via LangChain
-
-The AI thinks.
-The system decides.
-
-3.3 Proactive > Reactive
-
-Lumina should:
-
-initiate nudges
-
-warn about risks
-
-suggest actions
-
-Silence is a signal.
-
-3.4 Negotiation Over Discipline
-
-Missed goals are not failures.
-They trigger renegotiation, not punishment.
-
-4. Project Scope Strategy
-
-This project has two layers:
-
-Layer 1 — College MVP (time-boxed)
-
-finishable in ~1–1.5 months
-
-defensible in viva
-
-demo-ready
-
-Layer 2 — Personal Lumina (long-term)
-
-habit negotiation
-
-smart gap-filling
-
-deeper autonomy
-
-MCP integration later
-
-The MVP is a slice of the full system, not a separate project.
-
-5. Current Status
-
-✅ uv environment initialized
-❌ No application logic yet
-❌ No agent yet
-
-This is intentional.
-
-We build foundation → world model → intelligence → agent
-(not the other way around)
-
-6. High-Level Architecture
-Telegram Bot
-     ↓
-Command / Trigger
-     ↓
-System Logic (Python)
-     ↓
-LangChain Agent (Reasoning)
-     ↓
-Action (Message / Email / Log)
-     ↓
-Database (State)
-
-
-Key rule:
-
-LangChain never talks directly to the database.
-
-7. Core System Domains (World Model)
-
-Lumina reasons over four types of state.
-
-7.1 Academic State
-
-subjects
-
-timetable
-
-attendance records
-
-attendance thresholds
-
-syllabus metadata
-
-7.2 Temporal State
-
-current time
-
-next class
-
-free gaps between classes
-
-daily rhythm
-
-7.3 Personal Goal State (Phase 2)
-
-goals (Japanese, DSA)
-
-preferred effort
-
-minimum viable effort
-
-energy tags
-
-7.4 Interaction State
-
-last suggestion made
-
-user response (done / skip / silent)
-
-recent patterns
-
-8. The Agent Model
-
-Lumina is a task-oriented agent, not an open-ended chat agent.
-
-Agent Loop
-Observe → Reason → Act → Log → Repeat
-
-What the Agent Does
-
-decides whether an action is needed
-
-chooses which action
-
-explains why
-
-What the Agent Does NOT Do
-
-calculate attendance math
-
-query the database
-
-manage schedules directly
-
-Those stay deterministic.
-
-9. College MVP Feature Set (Frozen)
-Implemented in MVP
-
-Timetable ingestion (image → structured schedule)
-
-Calendar stored in DB
-
-Attendance logging
-
-Attendance risk prediction
-
-“Should I attend?” reasoning agent
-
-Proactive Telegram alerts
-
-(Optional) Email draft generation
-
-Explicitly Out of Scope (for now)
-
-full habit orchestration
-
-streak systems
-
-MCP servers
-
-local LLMs
-
-offline mode
-
-These remain architectural goals, not blockers.
-
-10. Smart Gap-Filler (Personal Vision)
-
-Long-term, Lumina includes a Smart Gap-Filler (not a habit tracker).
-
-Idea
-
-Instead of:
-
-“Study Japanese at 5 PM”
-
-Lumina does:
-
-“You have a 50-minute gap before DBMS. Want to do Japanese now?”
-
-Core Concepts
-
-detect idle gaps ≥ configurable threshold
-
-assign goals based on energy & time
-
-renegotiate when schedules change
-
-scale effort down when busy
-
-For MVP, only gap detection + nudge is needed.
-
-11. Role of LangChain
-
-LangChain is used deliberately and minimally.
-
-LangChain is used for:
-
-decision reasoning
-
-natural language explanation
-
-negotiation phrasing
-
-LangChain is NOT used for:
-
-database access
-
-scheduling logic
-
-control flow
-
-LangChain thinks. Python executes.
-
-12. Technology Stack (Evolving)
-Current
-
-Python
-
-uv for environment & dependency management
-
-FastAPI
-
-Telegram Bot API
-
-SQL (SQLite → Neon Postgres)
-
-LangChain (later phase)
-
-Future (Optional)
-
-MCP
-
-Local SLMs
-
-Web dashboard
-
-Multi-agent coordination
-
-13. Development Order (Important)
-
-This project must be built in this order:
-
-Infrastructure (done: uv)
-
-Data models (timetable, attendance)
-
-Deterministic logic (math, gap detection)
-
-First agent (LangChain)
-
-Proactive triggers
-
-Habit negotiation (later)
-
-Skipping steps leads to fake agents.
-
-14. How to Work on This Project
-
-Build slowly
-
-Commit often
-
-Prefer clarity over cleverness
-
-Never let AI logic hide system behavior
-
-This is a thinking system, not a demo.
-
-15. Definition of Success (Personal)
-
-Lumina is successful when:
-
-you don’t plan manually
-
-you don’t accidentally cross attendance limits
-
-you study during gaps without thinking
-
-Lumina fades into the background
-
-The best version of Lumina is invisible.
-
-16. Final Note to Future You
-
-If you come back here feeling:
-
-overwhelmed
-
-tempted to rewrite everything
-
-unsure why this exists
-
-Remember:
-
-you are learning how real AI systems are designed
-
-not how to call APIs
-
-not how to prompt LLMs
-
-This skill compounds.
+Product principles (one-tap data entry, nudge discipline, deterministic-first explanations) are specified in [`design.md`](design.md) §17.
