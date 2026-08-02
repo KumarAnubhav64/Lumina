@@ -118,8 +118,12 @@ The MVP is a slice of the full system, not a separate project.
 5. Current Status
 
 ✅ uv environment initialized
-❌ No application logic yet
-❌ No agent yet
+✅ Data models (subjects, timetable_slots, attendance_logs)
+✅ Alembic migration applied to Neon Postgres
+✅ FastAPI skeleton + config (.env: DATABASE_URL, TELEGRAM_BOT_TOKEN)
+❌ Deterministic logic (attendance math, gap detection) — next
+❌ Agent (LangChain + Groq)
+❌ Telegram bot / proactive triggers
 
 This is intentional.
 
@@ -133,7 +137,7 @@ Command / Trigger
      ↓
 System Logic (Python)
      ↓
-LangChain Agent (Reasoning)
+LangChain + Groq Agent (Reasoning)
      ↓
 Action (Message / Email / Log)
      ↓
@@ -223,20 +227,22 @@ Those stay deterministic.
 The flow is:
 Logic computes options + constraints → Agent reasons/explains → System executes action.
 
-9. College MVP Feature Set (Frozen)
+9. College MVP Feature Set (Refined)
 Implemented in MVP
 
-Timetable ingestion (image → structured schedule)
+Timetable ingestion (image → structured schedule, via Groq vision)
 
 Calendar stored in DB
 
-Attendance logging
+Attendance logging (1-tap Telegram inline buttons — make-or-break flow, see 17.1)
 
-Attendance risk prediction
+Attendance risk prediction (recovery-cliff insight is the centerpiece, see 17.2)
+
+Smart Gap-Filler (MVP: gap detection + nudge — the differentiator, see 10)
 
 “Should I attend?” reasoning agent
 
-Proactive Telegram alerts
+Proactive Telegram alerts (nudge-disciplined, see 17.3)
 
 (Optional) Email draft generation
 
@@ -254,9 +260,9 @@ offline mode
 
 These remain architectural goals, not blockers.
 
-10. Smart Gap-Filler (Personal Vision)
+10. Smart Gap-Filler (MVP Centerpiece)
 
-Long-term, Lumina includes a Smart Gap-Filler (not a habit tracker).
+Positioning: this is the differentiator. No existing product bridges attendance → study gaps. Attendance trackers (RollCall, Bunk It) know when you’re free but don’t suggest what to do; AI schedulers (Motion, Reclaim) aren’t attendance-aware and cost $20+/mo. Lumina closes that gap for free.
 
 Idea
 
@@ -268,9 +274,15 @@ Lumina does:
 
 “You have a 50-minute gap before DBMS. Want to do Japanese now?”
 
-Core Concepts
+MVP version (only this is needed)
 
-detect idle gaps ≥ configurable threshold
+detect idle gaps ≥ 30 minutes between classes
+
+nudge once per gap, with one suggested goal (seeded: DSA, Japanese, revision)
+
+1-tap response (do / skip) — no chat required
+
+Phase 2
 
 assign goals based on energy & time
 
@@ -278,7 +290,7 @@ renegotiate when schedules change
 
 scale effort down when busy
 
-For MVP, only gap detection + nudge is needed.
+This is not a habit tracker.
 
 11. Role of LangChain
 
@@ -302,6 +314,22 @@ control flow
 
 LangChain thinks. Python executes.
 
+LLM Provider — Groq
+
+Inference runs on Groq (LPU hardware, fast enough for proactive nudges; free tier sufficient for MVP).
+
+Integration: langchain-groq (ChatGroq). LangChain remains the agent framework.
+
+Model strategy:
+
+llama-3.3-70b-versatile → “Should I attend?” reasoning + negotiation phrasing (temperature 0)
+
+llama-3.1-8b-instant → cheap proactive nudges / alerts
+
+qwen/qwen3.6-27b (vision + JSON mode) → timetable photo → structured schedule
+
+Auth: GROQ_API_KEY in .env
+
 12. Technology Stack (Evolving)
 Current
 
@@ -315,7 +343,9 @@ Telegram Bot API
 
 SQL (Neon Postgres)
 
-LangChain (later phase)
+LangChain + langchain-groq (reasoning/explanation)
+
+Groq API (LLM inference — see section 11 for model strategy)
 
 Future (Optional)
 
@@ -335,11 +365,17 @@ Infrastructure (done: uv)
 
 Data models (timetable, attendance)
 
-Deterministic logic (math, gap detection)
+Slice A — attendance math: pure functions + tests (percentage, bunk allowance, recovery, risk tiers)
 
-First agent (LangChain)
+Slice B — gap detection: pure functions + tests
 
-Proactive triggers
+Slice C — services layer + FastAPI risk/gaps endpoints + seed script (first demoable slice)
+
+Slice D — Telegram bot: 1-tap attendance logging + nudge-disciplined proactive alerts
+
+Slice E — LangChain + Groq agent: explains options, never decides
+
+Deployment — bot + API on a cheap host (e.g. Render / Railway / Fly.io); Neon + Groq stay managed
 
 Habit negotiation (later)
 
@@ -390,3 +426,39 @@ not how to call APIs
 not how to prompt LLMs
 
 This skill compounds.
+
+17. Product Principles (Non-Negotiables)
+
+Designed in from the start, not patched on later.
+
+17.1 One-tap data entry
+
+Attendance logging must take under 3 seconds: Telegram inline buttons (✅ present / ❌ absent / cancelled) on a post-class reminder. If logging is slower than a dedicated app, Lumina loses.
+
+17.2 Recovery-cliff centerpiece
+
+The hero insight is the recovery cliff: “Skip one more class and you’ll need 6 straight classes to recover.” It is the screenshot-able, demo-able hook. Everything else is supporting detail.
+
+17.3 Nudge discipline
+
+max 1–2 proactive messages per day
+
+never nudge during class time
+
+never nudge after 21:00
+
+silent mode (no nudges until asked)
+
+A muted bot is a dead bot.
+
+17.4 Deterministic-first explanations
+
+The LLM (Groq) explains and phrases; it never computes and never decides. Output is templates + optional LLM gloss. If AI speech ever contradicts the math, trust is lost.
+
+17.5 Honest scope
+
+Lumina is a logistics optimizer, not a motivation engine. It finds time; it cannot create will. Success = no manual planning and never crossing attendance limits — not feeling motivated.
+
+17.6 Free by design
+
+Telegram + Groq free tier + Neon free tier. This is the moat against $20+/mo AI schedulers.
