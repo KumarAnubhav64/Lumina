@@ -85,7 +85,8 @@ def _strip_think_blocks(text: str) -> str:
 
     Handles both closed blocks and a dangling unclosed opener (the exact
     pathology seen live: thinking burned the whole budget, so the block
-    never closed — whatever follows it is the only thing worth keeping).
+    never closed — the block and any trailing partial reasoning are removed
+    entirely).
     """
     return _THINK_RE.sub("", text).strip()
 
