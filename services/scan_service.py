@@ -77,11 +77,16 @@ def _groq_client() -> groq.Groq:
     return groq.Groq(api_key=settings.GROQ_API_KEY)
 
 
-_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
 
 
 def _strip_think_blocks(text: str) -> str:
-    """qwen-family models sometimes emit <think> reasoning blocks — drop them."""
+    """qwen-family models sometimes emit <think> reasoning blocks — drop them.
+
+    Handles both closed blocks and a dangling unclosed opener (the exact
+    pathology seen live: thinking burned the whole budget, so the block
+    never closed — whatever follows it is the only thing worth keeping).
+    """
     return _THINK_RE.sub("", text).strip()
 
 
@@ -91,9 +96,13 @@ def _prepare_image(image_bytes: bytes, mime: str = "image/jpeg") -> tuple[bytes,
     to the original bytes on any failure.
     """
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         image = Image.open(io.BytesIO(image_bytes))
+        # Phone cameras record rotation as an EXIF tag; without applying it
+        # the timetable can reach the vision model sideways (thumbnail() does
+        # not transpose). Real photos are the whole point of /scan.
+        image = ImageOps.exif_transpose(image)
         image = image.convert("RGB")
         image.thumbnail((1024, 1024), Image.LANCZOS)
         out = io.BytesIO()
@@ -110,14 +119,11 @@ def _call_vision(
     user_text = (
         CORRECTIVE_PROMPT if corrective else "Extract the timetable from this photo."
     )
-    completion = client.chat.completions.create(
-        model=settings.GROQ_VISION_MODEL,
-        temperature=0,
-        max_tokens=3000,
-        # qwen3.6-27b thinks by default and can burn the whole token budget
-        # before emitting JSON — turn reasoning off for direct structured output.
-        reasoning_effort="none",
-        messages=[
+    kwargs: dict = {
+        "model": settings.GROQ_VISION_MODEL,
+        "temperature": 0,
+        "max_tokens": 3000,
+        "messages": [
             {"role": "system", "content": VISION_SYSTEM_PROMPT},
             {
                 "role": "user",
@@ -127,7 +133,17 @@ def _call_vision(
                 ],
             },
         ],
-    )
+    }
+    # qwen3.6-27b thinks by default and can burn the whole token budget before
+    # emitting JSON — turn reasoning off for direct structured output. Some
+    # models reject the kwarg; degrade gracefully to a plain call (think-block
+    # stripping + the corrective retry still cover the output).
+    try:
+        kwargs["reasoning_effort"] = "none"
+        completion = client.chat.completions.create(**kwargs)
+    except (groq.BadRequestError, TypeError):
+        kwargs.pop("reasoning_effort", None)
+        completion = client.chat.completions.create(**kwargs)
     return _strip_think_blocks(completion.choices[0].message.content or "").strip()
 
 
@@ -172,7 +188,8 @@ def extract_timetable(
         # Rate limits (free tier), network failures, revoked keys — the bot
         # should reply gracefully, not hit the error handler silently.
         raise ScanError(
-            f"The vision model call failed: {exc} — check your GROQ_API_KEY and try again."
+            f"The vision model call failed: {exc} — check your GROQ_API_KEY "
+            "or try again in a minute (free-tier rate limits)."
         ) from exc
 
 

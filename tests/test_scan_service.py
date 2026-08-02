@@ -7,7 +7,7 @@ from app.config import settings
 from logic.scan import parse_timetable_json
 from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject, TimetableSlot
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
-from services.scan_service import _prepare_image
+from services.scan_service import _prepare_image, _strip_think_blocks
 
 VALID_JSON = """{"slots": [
     {"day": "MONDAY", "subject": "DBMS", "code": "DBMS301", "start": "09:00", "end": "10:00", "room": "R-101"},
@@ -93,6 +93,33 @@ class TestExtractTimetable:
         payload, mime = _prepare_image(b"this is not an image", "image/jpeg")
         assert payload == b"this is not an image"
         assert mime == "image/jpeg"
+
+    def test_prepare_image_applies_exif_orientation(self):
+        from PIL import Image
+
+        # A portrait image whose camera rotation is stored as EXIF tag 274=6
+        # (rotate 90 CW to display). Phone photos arrive like this; without
+        # exif_transpose the vision model would see the timetable sideways.
+        img = Image.new("RGB", (300, 600), "white")
+        exif = Image.Exif()
+        exif[274] = 6
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", exif=exif.tobytes())
+        payload, _ = _prepare_image(buf.getvalue(), "image/jpeg")
+        with Image.open(io.BytesIO(payload)) as reopened:
+            assert reopened.size == (600, 300)  # transposed before downscale
+
+    def test_strips_closed_and_unclosed_think_blocks(self):
+        closed = "<think>Let me inspect the table...</think>{\"slots\": []}"
+        assert _strip_think_blocks(closed) == "{\"slots\": []}"
+        # The pathology seen live: an unclosed block that ate the budget.
+        assert _strip_think_blocks("<think>still thinking about it") == ""
+        assert _strip_think_blocks("plain json here") == "plain json here"
+
+    def test_parses_think_wrapped_json(self):
+        client = FakeGroqClient(text=f"<think>reasoning</think>{VALID_JSON}")
+        parsed = extract_timetable(b"fake-image", client=client)
+        assert parsed.weekly_slot_count() == 2
 
     def test_prepare_image_downscales_and_reencodes(self):
         from PIL import Image
