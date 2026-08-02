@@ -67,20 +67,33 @@ class ParsedTimetable:
 
 
 def extract_json(raw: str) -> object:
-    """Pull the first JSON object out of model output (strips ``` fences)."""
+    """Pull JSON out of model output — tolerates ``` fences, prose around the
+    JSON, and (as a fallback) a bare array, which is wrapped as {"slots": ...}."""
     if not isinstance(raw, str):
         raise ValueError("model did not return text")
     text = raw.strip()
     text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s*```$", "", text)
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        raise ValueError("no JSON object found in model output")
-    try:
-        return json.loads(text[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"invalid JSON: {exc}") from exc
+
+    # 1) A JSON object (the instructed shape).
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            return json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            pass
+
+    # 2) Fallback: a bare array — the model forgot the wrapper.
+    start, end = text.find("["), text.rfind("]")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start : end + 1])
+            if isinstance(data, list):
+                return {"slots": data}
+        except json.JSONDecodeError:
+            pass
+
+    raise ValueError("no JSON object found in model output")
 
 
 def _normalize_day(value: object) -> str:
@@ -95,7 +108,7 @@ def _normalize_day(value: object) -> str:
 def _normalize_time(value: object, field_name: str) -> time:
     if not isinstance(value, str):
         raise ValueError(f"slot '{field_name}' must be a time string like '09:00'")
-    s = value.strip().lower().replace(" ", "")
+    s = value.strip().lower().replace(" ", "").replace(".", "")
     if not s:
         raise ValueError(f"slot '{field_name}' is empty")
     meridian: str | None = None
@@ -174,6 +187,10 @@ def parse_timetable_json(raw: str) -> ParsedTimetable:
         code = _clean_optional(entry.get("code"))
         start = _normalize_time(entry.get("start"), "start")
         end = _normalize_time(entry.get("end"), "end")
+        if end <= start and start >= time(12, 0) and end < time(12, 0):
+            # Bare 12-hour PM time without a meridian (common in scanned
+            # timetables, e.g. end "1:30" for a "12:00" start) — assume PM.
+            end = time(end.hour + 12, end.minute)
         if end <= start:
             raise ValueError(f"slot {subject_name} has end {end} before start {start}")
         slot = ParsedSlot(

@@ -1,3 +1,4 @@
+import io
 from datetime import date, time
 
 import pytest
@@ -6,6 +7,7 @@ from app.config import settings
 from logic.scan import parse_timetable_json
 from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject, TimetableSlot
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
+from services.scan_service import _prepare_image
 
 VALID_JSON = """{"slots": [
     {"day": "MONDAY", "subject": "DBMS", "code": "DBMS301", "start": "09:00", "end": "10:00", "room": "R-101"},
@@ -82,9 +84,31 @@ class TestExtractTimetable:
         client = FakeGroqClient()
         extract_timetable(b"\x89PNG1234", mime="image/png", client=client)
         assert client.captured["model"] == settings.GROQ_VISION_MODEL
+        assert client.captured["reasoning_effort"] == "none"  # no thinking mode
         user_content = client.captured["messages"][1]["content"]
         image_url = user_content[1]["image_url"]["url"]
         assert image_url.startswith("data:image/png;base64,")
+
+    def test_non_image_bytes_pass_through_unchanged(self):
+        payload, mime = _prepare_image(b"this is not an image", "image/jpeg")
+        assert payload == b"this is not an image"
+        assert mime == "image/jpeg"
+
+    def test_prepare_image_downscales_and_reencodes(self):
+        from PIL import Image
+
+        # Real photos are high-entropy, so a solid-white image is a bad
+        # proxy: PNG compresses it almost perfectly. Use Gaussian noise —
+        # the representative case where downscaling actually shrinks bytes.
+        img = Image.effect_noise((2000, 1000), 100).convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        payload, mime = _prepare_image(buf.getvalue(), "image/png")
+        assert mime == "image/jpeg"
+        assert len(payload) < len(buf.getvalue())
+        with Image.open(io.BytesIO(payload)) as reopened:
+            assert reopened.format == "JPEG"
+            assert max(reopened.size) <= 1024
 
     def test_requires_api_key(self, monkeypatch):
         monkeypatch.setattr(settings, "GROQ_API_KEY", None)
@@ -112,6 +136,16 @@ class TestExtractTimetable:
         with pytest.raises(ScanError, match="returned nothing"):
             extract_timetable(b"fake-image", client=client)
 
+    def test_retries_once_when_first_response_is_not_json(self, monkeypatch):
+        monkeypatch.setattr(settings, "GROQ_API_KEY", "test-key")
+        client = SequencedGroqClient("definitely not json", VALID_JSON)
+        parsed = extract_timetable(b"fake-image", client=client)
+        assert parsed.weekly_slot_count() == 2
+        assert len(client.calls) == 2
+        # The second call must carry the corrective instruction.
+        user_content = client.calls[1]["messages"][1]["content"]
+        assert "not valid JSON" in user_content[0]["text"]
+
 
 class _RaisingCompletions:
     def create(self, **kwargs):
@@ -121,6 +155,25 @@ class _RaisingCompletions:
 class RaisingGroqClient:
     def __init__(self):
         self.chat = type("_Chat", (), {"completions": _RaisingCompletions()})()
+
+
+class _SequencedCompletions:
+    """Returns one text per call (for testing the corrective retry)."""
+
+    def __init__(self, texts):
+        self._texts = list(texts)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return _Response(self._texts.pop(0) if self._texts else "")
+
+
+class SequencedGroqClient:
+    def __init__(self, *texts):
+        completions = _SequencedCompletions(list(texts))
+        self.chat = type("_Chat", (), {"completions": completions})()
+        self.calls = completions.calls
 
 
 class TestMatchSubjects:

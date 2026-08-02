@@ -107,3 +107,24 @@ class TestParseTimetableJson:
     def test_rejects_bad_time(self):
         with pytest.raises(ValueError, match="time"):
             parse_timetable_json('{"slots": [%s]}' % slot(start="twenty"))
+
+    def test_accepts_bare_array(self):
+        # The model sometimes forgets the {"slots": ...} wrapper.
+        parsed = parse_timetable_json("[%s, %s]" % (slot(), slot(day="TUESDAY", subject="DSA")))
+        assert parsed.weekly_slot_count() == 2
+        assert {s.subject for s in parsed.slots} == {"DBMS", "DSA"}
+
+    def test_accepts_dotted_meridians(self):
+        parsed = parse_timetable_json('{"slots": [%s]}' % slot(start="9:00 a.m.", end="10:00 a.m."))
+        assert parsed.slots[0].start == time(9, 0)
+
+    def test_pm_heuristic_fixes_bare_pm_end(self):
+        # "12:00-1:30" from a 12-hour timetable — bare PM end without meridian.
+        parsed = parse_timetable_json('{"slots": [%s]}' % slot(start="12:00", end="1:30"))
+        assert parsed.slots[0].start == time(12, 0)
+        assert parsed.slots[0].end == time(13, 30)
+
+    def test_pm_heuristic_does_not_fix_true_reversal(self):
+        # Both times before noon — a genuinely reversed slot must still error.
+        with pytest.raises(ValueError, match="before start"):
+            parse_timetable_json('{"slots": [%s]}' % slot(start="10:00", end="09:00"))

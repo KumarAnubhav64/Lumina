@@ -35,7 +35,7 @@ services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (86 tests)
+tests/        pytest suite (186 tests)
 ```
 
 ## Setup
@@ -100,6 +100,27 @@ created automatically; existing ones are matched by code/name so **attendance
 history is never touched** — only `timetable_slots` are replaced. The same
 vision pipeline is exposed as `POST /api/timetable/scan` (base64 image →
 parsed preview, no write).
+
+The extraction pipeline is tuned for real grid timetables (like IIIT
+Ranchi's — merged LUNCH rows, labs spanning two time columns, `am`/`pm`
+headers, a course-reference table below the grid):
+
+- **Image pre-processing** — the photo is downscaled to ≤1024px and
+  re-encoded as JPEG so the vision call fits the free-tier token budget
+  (huge photos starved the answer; see the thinking-mode note below).
+- **`reasoning_effort="none"`** — qwen's default thinking mode could burn
+  the whole output budget before emitting any JSON. Disabling it produces
+  direct, clean structured output (~3 s per scan, live-verified on a
+  faithful replica of the B-303 timetable: all 8 subjects resolved from the
+  reference table, merged labs collapsed to one slot, lunch skipped).
+- **Corrective retry** — if the model's first response isn't valid JSON, one
+  retry is made with an explicit "output only JSON" instruction.
+- **Robust parser** — accepts both object and top-level-array output,
+  `a.m.`/`p.m.` dotted forms, and bare 12-hour PM times.
+
+Vision extraction is approximate (the model can misread a code or land a
+merged cell on one column), so **always review the preview** — the flow
+applies nothing until you tap ✅ Apply.
 
 ### Slice G — the read-only /ask assistant
 

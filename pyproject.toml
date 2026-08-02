@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.128.4",
     "groq>=0.37.1",
     "langchain-groq>=1.1.3",
+    "pillow>=12.3.0",
     "psycopg2-binary>=2.9.11",
     "pydantic>=2.12.5",
     "python-dotenv>=1.2.1",

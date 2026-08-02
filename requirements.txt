@@ -75,6 +75,8 @@ packaging==26.2
     # via
     #   langchain-core
     #   langsmith
+pillow==12.3.0
+    # via lumina
 psycopg2-binary==2.9.11
     # via lumina
 pydantic==2.12.5
