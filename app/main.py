@@ -3,9 +3,12 @@ from datetime import date, datetime
 
 from fastapi import FastAPI, HTTPException
 
+from agents.explainer import explain_attendance
 from app.db import SessionLocal
+from logic.attendance import attendance_snapshot
 from logic.gaps import current_gap, find_gaps, next_class
-from services.attendance_service import risk_report
+from models.academic import Subject
+from services.attendance_service import counts_for_subject, risk_report
 from services.timetable_service import entries_for_date, slots_for_entries
 
 app = FastAPI(title="Lumina")
@@ -22,6 +25,35 @@ def attendance_risk():
     with SessionLocal() as db:
         subjects = risk_report(db)
     return {"subjects": [asdict(s) for s in subjects]}
+
+
+@app.get("/api/attendance/explain")
+async def attendance_explain(subject: str):
+    """LLM explanation of whether to attend a subject (Slice E).
+
+    `subject` is a name or code (case-insensitive). Falls back to a
+    deterministic template when GROQ_API_KEY is not set.
+    """
+    with SessionLocal() as db:
+        subjects = db.query(Subject).all()
+        match = next(
+            (
+                s
+                for s in subjects
+                if s.name.lower() == subject.lower() or s.code.lower() == subject.lower()
+            ),
+            None,
+        )
+        if match is None:
+            raise HTTPException(status_code=404, detail=f"Unknown subject: {subject}")
+        present, held = counts_for_subject(db, match)
+        if held == 0:
+            raise HTTPException(status_code=404, detail=f"No attendance data for {match.name}")
+        snap = attendance_snapshot(present, held, target=match.target_attendance_percentage)
+        snap_dict = asdict(snap)
+        subject_name = match.name
+    explanation = await explain_attendance(subject_name, snap)
+    return {"subject": subject_name, "snapshot": snap_dict, "explanation": explanation}
 
 
 @app.get("/api/timetable/gaps")

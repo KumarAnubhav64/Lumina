@@ -1,0 +1,111 @@
+"""Lumina Telegram bot entry point.
+
+Run: uv run python -m bot.main
+
+The job queue checks triggers every 5 minutes (attendance prompts for just-
+ended classes, gap nudges, morning risk alert). Nudge discipline lives in
+bot/triggers.py.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+
+from app.config import settings
+from app.db import SessionLocal
+from bot import handlers, messages
+from bot.triggers import (
+    due_attendance_prompts,
+    due_gap_nudges,
+    due_risk_alert,
+    mark_alert_sent,
+    mark_nudge_sent,
+    mark_prompt_sent,
+)
+from logic.attendance import RiskTier
+from logic.gaps import Gap
+from services.attendance_service import risk_report
+
+TRIGGER_INTERVAL_SECONDS = 300
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log Telegram/API errors so an unattended bot keeps running."""
+    print(f"ERROR in update {update}: {context.error}", flush=True)
+
+
+async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
+    now = datetime.now()
+    with SessionLocal() as db:
+        prompts = due_attendance_prompts(db, now)
+        nudges = due_gap_nudges(db, now)
+        alerts = due_risk_alert(db, now)
+
+        for chat_id in settings.ALLOWED_CHAT_IDS:
+            for prompt in prompts:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=messages.attendance_prompt_text(
+                        prompt.subject_name, prompt.start, prompt.end
+                    ),
+                    reply_markup=messages.attendance_prompt_markup(
+                        prompt.subject_code, prompt.day
+                    ),
+                )
+                mark_prompt_sent(db, prompt)
+
+            for nudge in nudges:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=messages.gap_nudge_text(
+                        Gap(nudge.start, nudge.end, nudge.duration_minutes),
+                        nudge.following_subject,
+                        nudge.suggestion,
+                    ),
+                    reply_markup=messages.gap_nudge_markup(nudge.day, nudge.start),
+                )
+                mark_nudge_sent(db, nudge)
+
+            for alert in alerts:
+                at_risk = [
+                    s
+                    for s in risk_report(db)
+                    if s.snapshot.tier in (RiskTier.WARNING, RiskTier.CRITICAL)
+                ]
+                await context.bot.send_message(
+                    chat_id=chat_id, text=messages.risk_alert_text(at_risk)
+                )
+                mark_alert_sent(db, alert)
+
+
+def build_app() -> Application:
+    application = (
+        Application.builder().token(settings.TELEGRAM_BOT_TOKEN).build()
+    )
+    application.add_handler(CommandHandler("start", handlers.start))
+    application.add_handler(CommandHandler("report", handlers.report))
+    application.add_handler(CommandHandler("status", handlers.status))
+    application.add_handler(CommandHandler("silent", handlers.silent))
+    application.add_handler(CommandHandler("why", handlers.why))
+    application.add_handler(CallbackQueryHandler(handlers.handle_callback))
+    application.add_error_handler(error_handler)
+
+    if settings.ALLOWED_CHAT_IDS:
+        application.job_queue.run_repeating(
+            check_triggers, interval=TRIGGER_INTERVAL_SECONDS, first=10
+        )
+    else:
+        print("WARNING: ALLOWED_CHAT_IDS is not set — proactive triggers are disabled.")
+    return application
+
+
+def main() -> None:
+    if not settings.TELEGRAM_BOT_TOKEN:
+        raise SystemExit("TELEGRAM_BOT_TOKEN not set in .env")
+    build_app().run_polling()
+
+
+if __name__ == "__main__":
+    main()
