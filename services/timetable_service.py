@@ -66,3 +66,10 @@ def entries_for_date(db: Session, day: date) -> list[TimetableEntry]:
 def slots_for_entries(entries: list[TimetableEntry]) -> list[TimeSlot]:
     """Map service entries to pure-logic TimeSlots for gap detection."""
     return [TimeSlot(e.start, e.end) for e in entries]
+
+
+def entry_for_slot(entries: list[TimetableEntry], slot: TimeSlot | None) -> TimetableEntry | None:
+    """Map a logic TimeSlot back to its TimetableEntry (for subject names)."""
+    if slot is None:
+        return None
+    return next((e for e in entries if e.start == slot.start and e.end == slot.end), None)

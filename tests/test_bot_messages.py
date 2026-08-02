@@ -2,7 +2,9 @@ from datetime import date, time
 
 from logic.attendance import RiskTier
 from logic.gaps import Gap
+from logic.scan import parse_timetable_json
 from services.attendance_service import SubjectRisk
+from services.scan_service import ScanPreview, ScanResult
 from bot import messages
 
 from logic.attendance import AttendanceSnapshot
@@ -77,6 +79,39 @@ class TestRiskAlertText:
         subjects = [SubjectRisk("DBMS301", "DBMS", snap(75.0, RiskTier.WARNING, 30, 40, bunk=0))]
         text = messages.risk_alert_text(subjects)
         assert "at most 0 more class" in text
+
+
+class TestScanMessages:
+    def test_preview_shows_new_subjects_and_replace_warning(self):
+        parsed = parse_timetable_json(
+            '{"slots": [{"day": "MONDAY", "subject": "DBMS", "code": "DBMS301", "start": "09:00", "end": "10:00"}]}'
+        )
+        preview = ScanPreview(existing_slots=1, new_subjects=("DBMS",), slot_count=1)
+        text = messages.scan_preview_text(parsed, preview)
+        assert "Subjects (1)" in text and "DBMS (DBMS301)" in text
+        assert "replaces the current timetable (1 slots)" in text
+        assert "New subjects to create: DBMS" in text
+
+    def test_preview_without_replace_warning_when_empty(self):
+        parsed = parse_timetable_json(
+            '{"slots": [{"day": "MONDAY", "subject": "DBMS", "start": "09:00", "end": "10:00"}]}'
+        )
+        preview = ScanPreview(existing_slots=0, new_subjects=(), slot_count=1)
+        text = messages.scan_preview_text(parsed, preview)
+        assert "replaces" not in text and "New subjects" not in text
+
+    def test_applied_text(self):
+        parsed = parse_timetable_json(
+            '{"slots": [{"day": "MONDAY", "subject": "DBMS", "start": "09:00", "end": "10:00"}]}'
+        )
+        text = messages.scan_applied_text(ScanResult(1, 1), parsed)
+        assert "1 weekly classes" in text and "New subjects created: 1" in text
+        assert "Attendance history is untouched" in text
+
+    def test_preview_markup(self):
+        markup = messages.scan_preview_markup()
+        data = [b.callback_data for row in markup.inline_keyboard for b in row]
+        assert data == ["scan:apply", "scan:retry", "scan:cancel"]
 
 
 class TestDayStatusText:

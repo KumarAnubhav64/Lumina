@@ -11,18 +11,22 @@ from datetime import date, datetime
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from agents.assistant import answer_question
 from agents.explainer import explain_attendance
 from app.config import settings
 from app.db import SessionLocal
-from bot import messages
+from bot import messages, scan_flow
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_class, current_gap, find_gaps, next_class
 from models.academic import AttendanceLog, AttendanceStatus, Subject
+from services.assistant_service import add_message, build_world_state, recent_messages
 from services.attendance_service import counts_for_subject, find_subject, risk_report
+from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
 from services.timetable_service import (
     TimetableEntry,
     entries_for_date,
+    entry_for_slot,
     slots_for_entries,
 )
 
@@ -63,8 +67,8 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     cls = current_class(slots, now)
     gap = current_gap(slots, now)
     nxt = next_class(slots, now)
-    in_class = _entry_for(entries, cls) if cls else None
-    upcoming = _entry_for(entries, nxt) if nxt else None
+    in_class = entry_for_slot(entries, cls) if cls else None
+    upcoming = entry_for_slot(entries, nxt) if nxt else None
     await update.effective_message.reply_text(
         messages.day_status_text(entries, find_gaps(slots), now, in_class, gap, upcoming)
     )
@@ -84,6 +88,84 @@ async def silent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         else:
             reply = f"Silent mode is currently {'ON' if silent_mode(db) else 'OFF'}. Use /silent on|off."
     await update.effective_message.reply_text(reply)
+
+
+async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Slice G: read-only Q&A over computed facts, with conversation memory.
+
+    The LLM only reasons over the rendered world state (attendance,
+    timetable, gaps) — it never writes anything. Falls back to a
+    deterministic digest without GROQ_API_KEY.
+    """
+    if not await _authorized(update):
+        return
+    chat_id = update.effective_chat.id
+    question = " ".join(context.args).strip()
+    if not question:
+        await update.effective_message.reply_text(
+            "Usage: /ask <question>\n"
+            "E.g. /ask which subject can I safely skip this week?\n"
+            "I'm read-only — I answer from computed facts, I never change anything."
+        )
+        return
+    now = datetime.now().time()
+    with SessionLocal() as db:
+        world_state = build_world_state(db, now)
+        history = recent_messages(db, chat_id)
+        add_message(db, chat_id, "human", question)
+    answer = await answer_question(question, world_state, history)
+    with SessionLocal() as db:
+        add_message(db, chat_id, "assistant", answer)
+    await update.effective_message.reply_text(answer)
+
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Abort a pending /scan flow."""
+    if not await _authorized(update):
+        return
+    scan_flow.cancel(update.effective_chat.id)
+    await update.effective_message.reply_text(messages.scan_cancelled_text())
+
+
+async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Slice F: import the weekly timetable from a photo.
+
+    /scan → bot asks for a photo → vision model extracts it → user confirms
+    with inline buttons before anything is written.
+    """
+    if not await _authorized(update):
+        return
+    scan_flow.begin(update.effective_chat.id)
+    await update.effective_message.reply_text(messages.scan_instructions_text())
+
+
+async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Process a photo only when a /scan flow is awaiting one."""
+    if not await _authorized(update):
+        return
+    chat_id = update.effective_chat.id
+    if not scan_flow.awaiting_photo(chat_id):
+        return  # not in a scan flow — ignore the photo
+    scan_flow.photo_received(chat_id)
+
+    photo = update.message.photo[-1]  # largest size
+    file = await context.bot.get_file(photo.file_id)
+    image_bytes = bytes(await file.download_as_bytearray())
+    try:
+        parsed = extract_timetable(image_bytes)
+    except ScanError as exc:
+        scan_flow.retry(chat_id)
+        await update.effective_message.reply_text(
+            messages.scan_failed_text(str(exc)) + "\n\nSend another photo, or /cancel."
+        )
+        return
+    with SessionLocal() as db:
+        preview = match_subjects(db, parsed)
+    scan_flow.store(chat_id, parsed, preview)
+    await update.effective_message.reply_text(
+        messages.scan_preview_text(parsed, preview),
+        reply_markup=messages.scan_preview_markup(),
+    )
 
 
 async def why(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -126,6 +208,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _handle_log_callback(query, data)
     elif data.startswith("gap:"):
         await _handle_gap_callback(query, data)
+    elif data.startswith("scan:"):
+        await _handle_scan_callback(query, data)
 
 
 async def _handle_log_callback(query, data: str) -> None:
@@ -159,6 +243,25 @@ async def _handle_log_callback(query, data: str) -> None:
     await query.edit_message_text(f"Logged: {subject_name} on {day} → {status_str.title()}. ✅")
 
 
+async def _handle_scan_callback(query, data: str) -> None:
+    chat_id = query.message.chat.id
+    action = data.split(":", 1)[1] if ":" in data else ""
+    if action == "apply":
+        pending = scan_flow.take(chat_id)
+        if pending is None:
+            await query.edit_message_text("This scan has expired — run /scan again.")
+            return
+        with SessionLocal() as db:
+            result = apply_timetable(db, pending.parsed)
+        await query.edit_message_text(messages.scan_applied_text(result, pending.parsed))
+    elif action == "retry":
+        scan_flow.retry(chat_id)
+        await query.edit_message_text(messages.scan_instructions_text())
+    else:  # cancel
+        scan_flow.cancel(chat_id)
+        await query.edit_message_text(messages.scan_cancelled_text())
+
+
 async def _handle_gap_callback(query, data: str) -> None:
     parts = data.split(":")
     if len(parts) != 4:
@@ -170,8 +273,4 @@ async def _handle_gap_callback(query, data: str) -> None:
         await query.edit_message_text("Skipped. I'll catch you at the next gap.")
 
 
-def _entry_for(entries, slot) -> TimetableEntry | None:
-    """Map a logic TimeSlot back to its TimetableEntry (for subject names)."""
-    if slot is None:
-        return None
-    return next((e for e in entries if e.start == slot.start and e.end == slot.end), None)
+

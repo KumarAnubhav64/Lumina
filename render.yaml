@@ -1,0 +1,32 @@
+# Render Blueprint (render.com) — free-tier deployment for Lumina.
+# Docs: https://render.com/docs/blueprint-spec
+#
+# One web service runs BOTH the FastAPI API and the Telegram bot in webhook
+# mode (see README "Deploy"). Telegram pushes updates here (inbound traffic),
+# and an UptimeRobot 5-min HTTP monitor on /healthz keeps the free instance
+# awake so the 5-minute trigger loop keeps running.
+#
+# To deploy: push this repo to GitHub, then in Render → New → Blueprint →
+# connect the repo. The `sync: false` env vars must be set in the dashboard.
+
+services:
+  - type: web
+    name: lumina
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ALLOWED_CHAT_IDS
+        sync: false
+      - key: PUBLIC_WEBHOOK_URL
+        sync: false # e.g. https://lumina.onrender.com/webhook
+      - key: WEBHOOK_SECRET
+        sync: false # any long random string (keeps the webhook safe)

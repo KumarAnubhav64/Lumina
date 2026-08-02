@@ -125,7 +125,9 @@ The MVP is a slice of the full system, not a separate project.
 ✅ Services layer + demo CLI + seed script
 ✅ Telegram bot (1-tap attendance logging + nudge-disciplined triggers)
 ✅ Explain agent (LangChain + Groq): /why + explain API, template fallback
-❌ Deployment — next
+✅ Timetable ingestion from photo (/scan): Groq vision → deterministic parse → confirm → DB
+✅ Read-only Q&A (/ask): conversational answers over computed facts, with conversation memory
+✅ Deployment — Render free blueprint (webhook mode + keep-alive), guide in README; go-live pending GitHub push
 
 This is intentional.
 
@@ -328,7 +330,7 @@ llama-3.3-70b-versatile → “Should I attend?” reasoning + negotiation phras
 
 llama-3.1-8b-instant → cheap proactive nudges / alerts
 
-qwen/qwen3.6-27b (vision + JSON mode) → timetable photo → structured schedule
+qwen/qwen3.6-27b (vision) → timetable photo → structured schedule (live-verified, Slice F)
 
 Auth: GROQ_API_KEY in .env
 
@@ -377,7 +379,11 @@ Slice D — Telegram bot: 1-tap attendance logging + nudge-disciplined proactive
 
 Slice E — LangChain + Groq agent: explains options, never decides
 
-Deployment — bot + API on a cheap host (e.g. Render / Railway / Fly.io); Neon + Groq stay managed
+Slice F — timetable ingestion from photo: vision extraction (qwen/qwen3.6-27b) → pure parser validates → inline-button confirmation → deterministic DB write
+
+Slice G — read-only /ask assistant: conversation memory (conversation_messages), world-state rendering, deterministic digest fallback
+
+Deployment — bot + API on Render free tier: FastAPI lifespan starts the bot in webhook mode, /healthz keep-alive via UptimeRobot; Neon + Groq stay managed ($0 total)
 
 Habit negotiation (later)
 

@@ -1,4 +1,6 @@
 import os
+import secrets
+
 from dotenv import load_dotenv
 
 # .env is the source of truth — override any vars already exported in the
@@ -9,9 +11,19 @@ class Settings:
     DATABASE_URL: str = os.getenv("DATABASE_URL")
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN")
     GROQ_API_KEY: str | None = os.getenv("GROQ_API_KEY")
+    # Multimodal model used to extract a timetable from a photo (/scan).
+    GROQ_VISION_MODEL: str = os.getenv("GROQ_VISION_MODEL") or "qwen/qwen3.6-27b"
     # Comma-separated Telegram user ids allowed to use the bot (single-user MVP).
     ALLOWED_CHAT_IDS: list[int] = [
         int(x.strip()) for x in os.getenv("ALLOWED_CHAT_IDS", "").split(",") if x.strip()
     ]
+    # Deployment (Render free tier, webhook mode — see README "Deploy").
+    # When PUBLIC_WEBHOOK_URL is set, the FastAPI lifespan points Telegram's
+    # webhook here (inbound pushes keep the free instance awake). Unset →
+    # the API runs botless and polling stays for local dev.
+    PUBLIC_WEBHOOK_URL: str | None = os.getenv("PUBLIC_WEBHOOK_URL")
+    WEBHOOK_PATH: str = os.getenv("WEBHOOK_PATH") or "/webhook"
+    # Random per-process if unset — set it in Render for stability across restarts.
+    WEBHOOK_SECRET: str = os.getenv("WEBHOOK_SECRET") or secrets.token_hex(16)
 
 settings = Settings()

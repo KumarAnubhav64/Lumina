@@ -16,7 +16,9 @@ Lumina is **not a chatbot** — it's a task-oriented agent that notices opportun
 | **Slice C** — services layer, seed script, demo CLI, FastAPI endpoints | ✅ |
 | **Slice D** — Telegram bot (1-tap attendance logging, proactive alerts) | ✅ |
 | **Slice E** — LangChain + Groq agent (explains options, never decides) | ✅ |
-| Deployment (cheap host; Neon + Groq stay managed) | ⏳ next |
+| **Slice F** — timetable from photo (`/scan`, vision extraction → confirm → DB) | ✅ |
+| **Slice G** — read-only `/ask` (conversational Q&A over computed facts, with memory) | ✅ |
+| **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
 
@@ -86,7 +88,30 @@ What it does (all deterministic — no LLM):
 - **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
 - **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
-Commands: `/start`, `/report`, `/status`, `/silent on|off`, `/why <subject>`
+Commands: `/start`, `/report`, `/status`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`
+
+### Slice F — timetable from a photo
+
+`/scan` — send a photo of your weekly timetable; the vision model
+(`qwen/qwen3.6-27b`) extracts it into JSON, the deterministic parser in
+`logic/scan.py` validates it, and you confirm with inline buttons
+(✅ Apply / ↩ Retry / ❌ Cancel) before anything is written. New subjects are
+created automatically; existing ones are matched by code/name so **attendance
+history is never touched** — only `timetable_slots` are replaced. The same
+vision pipeline is exposed as `POST /api/timetable/scan` (base64 image →
+parsed preview, no write).
+
+### Slice G — the read-only /ask assistant
+
+`/ask <question>` answers questions about your situation — e.g. *"which
+subject can I safely skip this week?"* — conversationally, with memory of
+previous turns (stored in `conversation_messages`). It is **read-only**:
+the LLM receives a rendered world state (attendance snapshots, today's
+classes, gaps, weekly schedule) computed by the deterministic core and is
+instructed to use only those facts, never to compute, and to refuse any
+action (logging, changing, deleting). Without a `GROQ_API_KEY` it falls
+back to a deterministic digest. Also exposed as `POST /api/ask`
+(stateless — stores nothing, writes nothing).
 
 ### Slice E — the LLM explainer
 
@@ -106,10 +131,41 @@ Networks  40  20  50.0%  🔴 CRITICAL  0  40  skip 1 -> 43
 Gaps: 10:00-11:00 (60 min) before DSA | 12:00-14:00 (120 min) before Networks
 ```
 
+## Deploy to Render (free)
+
+One free web service runs **both** the FastAPI API and the Telegram bot in
+**webhook mode** (Telegram pushes updates to the app — inbound traffic —
+which also keeps the free instance awake). Neon + Groq stay managed, so the
+total running cost is **$0**.
+
+1. **Push this repo to GitHub** (required for Render Blueprints).
+2. **Render → New → Blueprint → connect the repo** — it reads `render.yaml`
+   (Python runtime, `pip install -r requirements.txt`, `uvicorn` start,
+   `/healthz` health check).
+3. **Set the env vars in the dashboard** (marked `sync: false` in the
+   blueprint): `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `GROQ_API_KEY`,
+   `ALLOWED_CHAT_IDS`, `PUBLIC_WEBHOOK_URL`
+   (`https://lumina.onrender.com/webhook`), and a random `WEBHOOK_SECRET`
+   (generate one with `python -c "import secrets; print(secrets.token_hex(16))"`).
+4. **Deploy**, then open `https://lumina.onrender.com/healthz` → `{"status": "ok"}`.
+5. **Keep it awake**: add a free **UptimeRobot** HTTP monitor (5-min
+   interval) on the `/healthz` URL — inbound pings stop the free instance
+   from sleeping, so the 5-minute trigger loop keeps running.
+6. **Stop the local polling bot** once Render is live (polling and webhook
+   both claim the same token — the two would fight for updates).
+
+Caveats (free tier): the instance sleeps after ~15 min without inbound
+traffic, so the UptimeRobot monitor is what keeps it alive; after a sleep
+the first message has a ~30 s cold start. The blueprint starts in webhook
+mode automatically whenever `PUBLIC_WEBHOOK_URL` is set — locally (unset)
+the API runs botless and `uv run python -m bot.main` still polls.
+
 ## Roadmap
 
 1. **Slice D** — Telegram bot: 1-tap attendance logging (inline buttons), nudge-disciplined proactive alerts
 2. **Slice E** — LangChain + Groq agent that explains the deterministic options (`llama-3.3-70b-versatile` reasoning, `llama-3.1-8b-instant` nudges, `qwen/qwen3.6-27b` vision for timetable photos)
-3. **Deployment** — bot + API on a cheap host (Render / Railway / Fly.io)
+3. **Slice F** — timetable from photo (`/scan`)
+4. **Slice G** — read-only `/ask` with conversation memory
+5. **Deployment** — Render free blueprint + webhook mode + keep-alive (see above)
 
 Product principles (one-tap data entry, nudge discipline, deterministic-first explanations) are specified in [`design.md`](design.md) §17.

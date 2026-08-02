@@ -11,7 +11,9 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from logic.attendance import RiskTier
 from logic.gaps import Gap
+from logic.scan import ParsedTimetable
 from services.attendance_service import SubjectRisk
+from services.scan_service import ScanPreview, ScanResult
 from services.timetable_service import TimetableEntry
 
 TIER_ICON = {
@@ -25,7 +27,9 @@ WELCOME_TEXT = (
     "Commands:\n"
     "/report — attendance risk report\n"
     "/status — today's classes, gaps, and right-now status\n"
-    "/silent on|off — pause or resume proactive nudges\n\n"
+    "/silent on|off — pause or resume proactive nudges\n"
+    "/scan — import your weekly timetable from a photo\n"
+    "/ask <question> — read-only Q&A from your computed facts\n\n"
     "I'll nudge you after classes to log attendance (one tap), suggest "
     "what to do in free gaps, and warn you before attendance risk becomes a problem."
 )
@@ -65,6 +69,63 @@ def gap_nudge_markup(day: date, start: time) -> InlineKeyboardMarkup:
             [InlineKeyboardButton("Skip", callback_data=f"{key}:SKIP")],
         ]
     )
+
+
+def scan_instructions_text() -> str:
+    return (
+        "📷 Send me a photo of your weekly timetable — I'll read it with a "
+        "vision model and let you confirm before anything changes.\n\n"
+        "Best results: a straight-on, well-lit photo. Send the photo now."
+    )
+
+
+def scan_preview_text(parsed: ParsedTimetable, preview: ScanPreview) -> str:
+    subject_lines = "\n".join(
+        f"  {s.name}" + (f" ({s.code})" if s.code else "") for s in parsed.subjects
+    )
+    lines = [
+        "📋 I read this from your photo:",
+        f"Subjects ({len(parsed.subjects)}):",
+        subject_lines,
+        f"Weekly classes: {preview.slot_count}",
+    ]
+    if preview.new_subjects:
+        lines.append("🆕 New subjects to create: " + ", ".join(preview.new_subjects))
+    if preview.existing_slots:
+        lines.append(f"⚠️ This replaces the current timetable ({preview.existing_slots} slots).")
+    lines.append("Apply?")
+    return "\n".join(lines)
+
+
+def scan_preview_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("✅ Apply", callback_data="scan:apply")],
+            [
+                InlineKeyboardButton("↩ Retry (new photo)", callback_data="scan:retry"),
+                InlineKeyboardButton("❌ Cancel", callback_data="scan:cancel"),
+            ],
+        ]
+    )
+
+
+def scan_applied_text(result: ScanResult, parsed: ParsedTimetable) -> str:
+    new = (
+        f"\nNew subjects created: {result.subjects_created}" if result.subjects_created else ""
+    )
+    return (
+        f"✅ Timetable updated — {result.slots_written} weekly classes across "
+        f"{len(parsed.subjects)} subjects.{new}\n"
+        "Attendance history is untouched."
+    )
+
+
+def scan_failed_text(reason: str) -> str:
+    return f"❌ {reason}"
+
+
+def scan_cancelled_text() -> str:
+    return "Cancelled — timetable unchanged."
 
 
 def risk_alert_text(subjects: list[SubjectRisk]) -> str:

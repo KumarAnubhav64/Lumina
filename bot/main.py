@@ -11,7 +11,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
 from app.config import settings
 from app.db import SessionLocal
@@ -89,6 +96,10 @@ def build_app() -> Application:
     application.add_handler(CommandHandler("status", handlers.status))
     application.add_handler(CommandHandler("silent", handlers.silent))
     application.add_handler(CommandHandler("why", handlers.why))
+    application.add_handler(CommandHandler("ask", handlers.ask))
+    application.add_handler(CommandHandler("scan", handlers.scan))
+    application.add_handler(CommandHandler("cancel", handlers.cancel))
+    application.add_handler(MessageHandler(filters.PHOTO, handlers.handle_photo))
     application.add_handler(CallbackQueryHandler(handlers.handle_callback))
     application.add_error_handler(error_handler)
 
@@ -99,6 +110,28 @@ def build_app() -> Application:
     else:
         print("WARNING: ALLOWED_CHAT_IDS is not set — proactive triggers are disabled.")
     return application
+
+
+async def start_webhook(application: Application) -> None:
+    """Bring the bot up and point Telegram's webhook at the public URL.
+
+    Used by the FastAPI lifespan in deployed mode. Telegram pushes updates
+    to the FastAPI /webhook route — inbound traffic that also keeps the
+    free Render instance awake (polling is outbound and does not).
+    Polling (`python -m bot.main`) remains for local development.
+    """
+    await application.initialize()
+    await application.start()
+    await application.bot.set_webhook(
+        url=settings.PUBLIC_WEBHOOK_URL,
+        secret_token=settings.WEBHOOK_SECRET,
+    )
+
+
+async def stop_webhook(application: Application) -> None:
+    """Tear the bot down on app shutdown."""
+    await application.stop()
+    await application.shutdown()
 
 
 def main() -> None:

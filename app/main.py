@@ -1,22 +1,81 @@
+import base64
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date, datetime
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel
 
+from agents.assistant import answer_question
 from agents.explainer import explain_attendance
+from app.config import settings
 from app.db import SessionLocal
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_gap, find_gaps, next_class
 from models.academic import Subject
+from services.assistant_service import build_world_state
 from services.attendance_service import counts_for_subject, find_subject, risk_report
+from services.scan_service import ScanError, extract_timetable, match_subjects
 from services.timetable_service import entries_for_date, slots_for_entries
 
-app = FastAPI(title="Lumina")
+_bot_app = None  # PTB Application started by the lifespan when webhook mode is on
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Deployed mode: start the bot and point Telegram's webhook at this app.
+
+    Only when PUBLIC_WEBHOOK_URL is set (Render). Without it the API runs
+    botless, and local polling (`python -m bot.main`) is unaffected.
+    """
+    global _bot_app
+    if settings.TELEGRAM_BOT_TOKEN and settings.PUBLIC_WEBHOOK_URL:
+        from bot.main import build_app, start_webhook, stop_webhook
+
+        _bot_app = build_app()
+        await start_webhook(_bot_app)
+        print(f"Bot webhook registered at {settings.PUBLIC_WEBHOOK_URL}", flush=True)
+    yield
+    if _bot_app is not None:
+        await stop_webhook(_bot_app)
+        _bot_app = None
+
+
+app = FastAPI(title="Lumina", lifespan=lifespan)
 
 
 @app.get("/")
 def health():
     return {"status": "Lumina core online"}
+
+
+@app.get("/healthz")
+def healthz():
+    """Keep-alive endpoint — UptimeRobot pings this every 5 min on the free tier,
+    which keeps the free Render instance (and its 5-min trigger loop) awake."""
+    return {"status": "ok"}
+
+
+@app.post(settings.WEBHOOK_PATH)
+async def telegram_webhook(request: Request):
+    """Telegram pushes bot updates here in deployed (webhook) mode.
+
+    Validates the secret-token header, then hands the update to the PTB
+    application. Returns 200 even if processing fails so Telegram doesn't
+    retry-spam an unattended bot.
+    """
+    if _bot_app is None:
+        raise HTTPException(status_code=404, detail="bot webhook not configured")
+    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != settings.WEBHOOK_SECRET:
+        raise HTTPException(status_code=403, detail="bad secret token")
+    from telegram import Update
+
+    update = Update.de_json(await request.json(), _bot_app.bot)
+    try:
+        await _bot_app.process_update(update)
+    except Exception as exc:
+        print(f"ERROR processing update: {exc}", flush=True)
+    return {"ok": True}
 
 
 @app.get("/api/attendance/risk")
@@ -46,6 +105,66 @@ async def attendance_explain(subject: str):
         subject_name = match.name
     explanation = await explain_attendance(subject_name, snap)
     return {"subject": subject_name, "snapshot": snap_dict, "explanation": explanation}
+
+
+class ScanRequest(BaseModel):
+    image_base64: str
+
+
+class AskRequest(BaseModel):
+    question: str
+
+
+@app.post("/api/timetable/scan")
+def timetable_scan(request: ScanRequest):
+    """Preview a timetable photo scan (Slice F) — vision extraction, no write.
+
+    Body: {"image_base64": "<base64-encoded image>"}. Returns what the model
+    read; use the bot's Apply button to write it to the database.
+    """
+    try:
+        image_bytes = base64.b64decode(request.image_base64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="image_base64 must be valid base64")
+    try:
+        parsed = extract_timetable(image_bytes)
+    except ScanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    with SessionLocal() as db:
+        preview = match_subjects(db, parsed)
+    return {
+        "subjects": [{"code": s.code, "name": s.name} for s in parsed.subjects],
+        "slots": [
+            {
+                "day": s.day,
+                "subject": s.subject,
+                "code": s.code,
+                "start": s.start.isoformat(),
+                "end": s.end.isoformat(),
+                "room": s.room,
+                "lab": s.is_lab,
+            }
+            for s in parsed.slots
+        ],
+        "new_subjects": list(preview.new_subjects),
+        "existing_slots": preview.existing_slots,
+    }
+
+
+@app.post("/api/ask")
+async def api_ask(request: AskRequest):
+    """Read-only Q&A (Slice G).
+
+    Stateless: answers from the computed world state, no conversation
+    memory is stored and nothing is ever written.
+    """
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="question must not be empty")
+    with SessionLocal() as db:
+        world_state = build_world_state(db, datetime.now().time())
+    answer = await answer_question(question, world_state)
+    return {"question": question, "answer": answer}
 
 
 @app.get("/api/timetable/gaps")
