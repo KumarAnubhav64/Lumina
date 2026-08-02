@@ -160,6 +160,16 @@ the first message has a ~30 s cold start. The blueprint starts in webhook
 mode automatically whenever `PUBLIC_WEBHOOK_URL` is set — locally (unset)
 the API runs botless and `uv run python -m bot.main` still polls.
 
+**Reverting to local polling** (e.g. you tear down the Render service):
+the webhook stays registered, so local polling would hit Telegram 409s.
+Clear it once with:
+
+```bash
+uv run python -c "import os, dotenv; dotenv.load_dotenv(override=True); \
+from telegram import Bot; import asyncio; \
+asyncio.run(Bot(os.environ['TELEGRAM_BOT_TOKEN']).delete_webhook())"
+```
+
 ## Roadmap
 
 1. **Slice D** — Telegram bot: 1-tap attendance logging (inline buttons), nudge-disciplined proactive alerts

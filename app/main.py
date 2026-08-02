@@ -33,8 +33,15 @@ async def lifespan(_app: FastAPI):
         from bot.main import build_app, start_webhook, stop_webhook
 
         _bot_app = build_app()
-        await start_webhook(_bot_app)
-        print(f"Bot webhook registered at {settings.PUBLIC_WEBHOOK_URL}", flush=True)
+        try:
+            await start_webhook(_bot_app)
+            print(f"Bot webhook registered at {settings.PUBLIC_WEBHOOK_URL}", flush=True)
+        except Exception as exc:
+            # Transient Telegram/network failure — keep the API up (botless)
+            # rather than crash-looping the free instance.
+            print(f"WARNING: bot webhook registration failed ({exc}); API running botless", flush=True)
+            await stop_webhook(_bot_app)
+            _bot_app = None
     yield
     if _bot_app is not None:
         await stop_webhook(_bot_app)
