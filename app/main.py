@@ -354,8 +354,8 @@ def syllabus_list():
     """Syllabus coverage for all subjects."""
     with SessionLocal() as db:
         rows = list_coverage(db)
-    return {
-        "subjects": [
+        # Snapshot inside the session — subject is detached once it closes.
+        payload = [
             {
                 "code": subject.code,
                 "name": subject.name,
@@ -366,7 +366,7 @@ def syllabus_list():
             }
             for subject, snap in rows
         ]
-    }
+    return {"subjects": payload}
 
 
 @app.post("/api/syllabus")
@@ -391,8 +391,9 @@ def timetable_slots_list():
     """The full weekly timetable (manual /edit view)."""
     with SessionLocal() as db:
         slots = list_slots(db)
-    return {
-        "slots": [
+        # Snapshot inside the session — slot.subject is a lazy relationship
+        # that raises DetachedInstanceError once the session closes.
+        payload = [
             {
                 "day": s.day_of_week.value,
                 "start": s.start_time.isoformat(),
@@ -404,7 +405,7 @@ def timetable_slots_list():
             }
             for s in slots
         ]
-    }
+    return {"slots": payload}
 
 
 @app.post("/api/timetable/slots")

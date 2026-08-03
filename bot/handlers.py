@@ -491,9 +491,10 @@ async def edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not args:
         with SessionLocal() as db:
             slots = list_slots(db)
-        await update.effective_message.reply_text(
-            messages.timetable_text(slots) + "\n\n" + messages.edit_usage_text()
-        )
+            # Render inside the session — slot.subject is a lazy relationship
+            # that raises DetachedInstanceError once the session closes.
+            text = messages.timetable_text(slots) + "\n\n" + messages.edit_usage_text()
+        await update.effective_message.reply_text(text)
         return
     if args[0].lower() == "clear":
         with SessionLocal() as db:
@@ -682,7 +683,9 @@ async def syllabus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not args:
         with SessionLocal() as db:
             rows = list_coverage(db)
-        await update.effective_message.reply_text(messages.syllabus_list_text(rows))
+            # Render inside the session — same detached-relationship rule.
+            text = messages.syllabus_list_text(rows)
+        await update.effective_message.reply_text(text)
         return
     slash_idx = next(
         (
