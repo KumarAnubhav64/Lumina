@@ -58,7 +58,10 @@ deduplication** via the `interaction_logs` unique key. Consequences:
   wall-clock datetimes in `TIMEZONE` (default `Asia/Kolkata`). Naive
   everywhere keeps `datetime.combine` comparisons and test injection
   simple; the trade-off is that a user in another zone must set `TIMEZONE`
-  rather than having a per-chat clock (single-user MVP).
+  rather than having a per-chat clock (single-user MVP). `tzdata` is
+  pinned so `zoneinfo` works on Render's slim image, and `render.yaml`
+  ships `TIMEZONE: Asia/Kolkata` so the blueprint deploys correctly by
+  default.
 
 ### 1.4 Single-user MVP (`ALLOWED_CHAT_IDS`)
 **Trade-off.** No user scoping on any table; the allowlist is the entire
@@ -104,7 +107,7 @@ personal assistant, wrong for a support bot.
 
 ### 2.5 SQLite in tests, Postgres in prod
 **Trade-off.** Models use portable column types (no Postgres-only types), so
-the 300+ tests run against in-memory SQLite — fast and dependency-free. The
+the 315 tests run against in-memory SQLite — fast and dependency-free. The
 gap: SQLite doesn't enforce everything Postgres does, and connection
 semantics differ, so the migration + a scratch-DB `upgrade head` check is
 the guardrail (see the deploy flow).
@@ -325,7 +328,7 @@ thin wrapper over a tested service.
 
 ## 9. Testing
 
-### 9.1 300+ tests, pure logic tested directly
+### 9.1 315 tests, pure logic tested directly
 **Trade-off / optimization.** Pure functions get exhaustive edge-case tests
 (scheduling, gap math, parsers); services get SQLite-backed integration
 tests; the LLM is never called in tests (injectable fakes for both the Groq

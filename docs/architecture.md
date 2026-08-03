@@ -14,6 +14,12 @@ bot in webhook mode. Telegram pushes updates in (inbound traffic also keeps
 the free instance awake); UptimeRobot pings `/healthz` every 5 minutes so
 the 5-minute trigger loop keeps running while idle.
 
+**Time.** The container runs in **UTC** no matter which region you pick, so
+every user-facing clock (trigger windows, `/status`, plans, digest, exam
+countdowns) is rendered in the **`TIMEZONE`** wall clock (default
+`Asia/Kolkata`) via `app/time.py` — naive local datetimes everywhere, never
+UTC, never server-local (see tradeoffs.md §1.3).
+
 ```mermaid
 flowchart LR
     U["Telegram user"] <-->|"messages · photos · inline taps"| W["Lumina web service<br/>(Render free · uvicorn + PTB)"]
@@ -41,6 +47,7 @@ flowchart TB
         WEBHOOK["POST /webhook → PTB Application"]
         API["/api/* REST endpoints"]
         LIFE["lifespan: boots bot · registers webhook"]
+        TIME["time.py — TIMEZONE wall clock<br/>now() / today() (naive local)"]
     end
 
     subgraph BOT["bot/ — Telegram surface"]
@@ -151,11 +158,15 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     LOOP["PTB job queue · every 300 s"] --> Q["due_attendance_prompts · due_gap_nudges<br/>due_risk_alert · due_weekly_digest"]
-    Q --> D{"discipline & dedupe<br/>silent mode · no nudges after 21:00<br/>daily proactive budget = 2<br/>unique (event_type, key) rows"}
+    Q --> D{"discipline & dedupe<br/>silent mode · no nudges after 21:00<br/>(TIMEZONE wall clock) · daily proactive budget = 2<br/>unique (event_type, key) rows"}
     D -->|"ok"| SEND["send message · mark event sent"]
     D -->|"no"| SKIP["skip silently"]
     SEND --> Q
 ```
+
+All the time windows above (08:00 risk alert, 21:00 nudge cutoff, Sunday
+19:00 digest) are **`TIMEZONE` wall-clock times**, not UTC — a container in
+Oregon must still fire the digest at 19:00 IST for an India-based user.
 
 ## 6. Data model — ER
 
@@ -251,7 +262,7 @@ erDiagram
 
 | Layer | Path | Responsibility | Talks to the DB? |
 | --- | --- | --- | --- |
-| API + bot host | `app/` | FastAPI app, `/webhook`, REST endpoints, lifespan (boots bot + webhook) | Opens sessions, delegates to services |
+| API + bot host | `app/` | FastAPI app, `/webhook`, REST endpoints, lifespan (boots bot + webhook); `time.py` renders the `TIMEZONE` wall clock | Opens sessions, delegates to services |
 | Telegram surface | `bot/` | Parse updates, reply, run the trigger loop, in-memory confirm flows | Opens short sessions, delegates to services |
 | Domain services | `services/` | The **only** place business queries live (CRUD, scan, digest, export) | Yes — via SQLAlchemy sessions |
 | Pure logic | `logic/` | Attendance math, gap detection, scheduling, parsers, CSV — no imports of DB/models | **No** — pure functions only |
@@ -269,3 +280,5 @@ erDiagram
    proactive message has a dedupe key.
 5. **`messages.py` is pure** — rendering never touches the DB, so it is
    exhaustively unit-testable.
+6. **All user-facing clocks are `TIMEZONE` wall-clock** (via `app/time.py`)
+   — never UTC, never the container's local time.

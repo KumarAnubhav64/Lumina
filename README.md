@@ -49,13 +49,13 @@ the component map live in [`docs/architecture.md`](docs/architecture.md).
 ## Project structure
 
 ```
-app/          FastAPI app, config, DB session
+app/          FastAPI app, config, DB session, TIMEZONE wall-clock helpers (time.py)
 logic/        Pure, deterministic functions (attendance math, gap detection) — no DB, no I/O
 services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (310 tests)
+tests/        pytest suite (315 tests)
 docs/         engineering trade-offs (tradeoffs.md) + architecture & diagrams (architecture.md)
 ```
 
@@ -283,12 +283,16 @@ from telegram import Bot; import asyncio; \
 asyncio.run(Bot(os.environ['TELEGRAM_BOT_TOKEN']).delete_webhook())"
 ```
 
-## Roadmap
+## Roadmap (next)
 
-1. **Slice D** — Telegram bot: 1-tap attendance logging (inline buttons), nudge-disciplined proactive alerts
-2. **Slice E** — LangChain + Groq agent that explains the deterministic options (`llama-3.3-70b-versatile` reasoning, `llama-3.1-8b-instant` nudges, `qwen/qwen3.6-27b` vision for timetable photos)
-3. **Slice F** — timetable from photo (`/scan`)
-4. **Slice G** — read-only `/ask` with conversation memory
-5. **Deployment** — Render free blueprint + webhook mode + keep-alive (see above)
+Slices A–J are all shipped and deployed. What remains is Layer-2 work from
+[`design.md`](design.md) §4/§10, in rough priority order:
+
+1. **Energy-aware goal selection** — beyond floors + busy-day scaling, pick goals by time-of-day and recent load
+2. **Per-goal time preferences** — replace the single 22:00 end-of-day constant with per-goal windows
+3. **One-time timetable exceptions** — a Monday lecture moved to Tuesday *just this week* (the HOLIDAY calendar event covers "no classes", not "moved classes")
+4. **Multi-user** — user scoping on every table (today: single-user allowlist)
+5. **Web dashboard** — the Telegram surface + HTTP API cover today's needs
+6. **ICS/`.ics` import**, MCP servers, local models, offline mode — Layer-2 goals; deferred until the deterministic core earns them
 
 Product principles (one-tap data entry, nudge discipline, deterministic-first explanations) are specified in [`design.md`](design.md) §17.
