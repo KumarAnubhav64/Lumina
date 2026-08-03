@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Tests never connect to this; app.db just needs a parseable URL at import.
-      DATABASE_URL: sqlite:///:memory:
+      DATABASE_URL: "sqlite:///:memory:"
       TIMEZONE: Asia/Kolkata
     steps:
       - uses: actions/checkout@v4
