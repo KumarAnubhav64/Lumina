@@ -4,7 +4,7 @@ Lumina is an agentic system that observes academic schedules, reasons about cons
 
 Lumina is **not a chatbot** — it's a task-oriented agent that notices opportunity and risk before you do.
 
-> Full design philosophy, architecture, and roadmap live in [`design.md`](design.md) — this README is the practical, current guide. Every non-obvious decision (free-tier constraints, token budgets, nudge discipline, scheduler trade-offs) is documented in [`docs/tradeoffs.md`](docs/tradeoffs.md).
+> Full design philosophy, architecture, and roadmap live in [`design.md`](design.md) — this README is the practical, current guide. Every non-obvious decision (free-tier constraints, token budgets, nudge discipline, scheduler trade-offs) is documented in [`docs/tradeoffs.md`](docs/tradeoffs.md); the layered architecture, data flows, and diagrams live in [`docs/architecture.md`](docs/architecture.md).
 
 ## Current status
 
@@ -29,6 +29,23 @@ The deterministic core is **complete and demoable** — no LLM required for anyt
 
 Python 3.11 · [uv](https://docs.astral.sh/uv/) · FastAPI · SQLAlchemy 2 + Alembic · Neon Postgres · python-telegram-bot (Slice D) · LangChain + [Groq](https://console.groq.com) via `langchain-groq` (Slice E)
 
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+    TG["Telegram user"] <-->|"commands · photos · inline taps"| WEB["Lumina web service<br/>(FastAPI + PTB bot · Render free)"]
+    WEB -->|"5-min trigger loop"| TR["Triggers<br/>attendance · gaps · risk · weekly digest"]
+    WEB -->|"/scan · calendar scan"| VIS["Vision pipeline<br/>downscale → qwen → confirm"]
+    WEB -->|"/why · /ask"| LLM["Groq LLM<br/>phrases — never computes or writes"]
+    WEB --> SVC["Services layer<br/>(the only DB-touching layer)"]
+    SVC --> LOGIC["Pure deterministic core<br/>attendance math · gaps · scheduling"]
+    SVC --> DB[("Neon Postgres")]
+    KR["UptimeRobot"] -->|"GET /healthz every 5 min"| WEB
+```
+
+The full layered diagram, the four data flows, the photo-scan sequence, and
+the component map live in [`docs/architecture.md`](docs/architecture.md).
+
 ## Project structure
 
 ```
@@ -39,7 +56,7 @@ models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
 tests/        pytest suite (310 tests)
-docs/         engineering trade-offs & optimizations (tradeoffs.md)
+docs/         engineering trade-offs (tradeoffs.md) + architecture & diagrams (architecture.md)
 ```
 
 ## Setup
@@ -58,6 +75,7 @@ Required environment variables (`.env`):
 | `TELEGRAM_BOT_TOKEN` | Bot token from @BotFather (needed for Slice D) |
 | `GROQ_API_KEY` | Groq API key from console.groq.com (needed for Slice E) |
 | `ALLOWED_CHAT_IDS` | Comma-separated Telegram user ids allowed to use the bot (e.g. `123456789`) |
+| `TIMEZONE` | IANA zone for triggers/status/plans — **defaults to `Asia/Kolkata`** (Render containers run in UTC; without this, the 08:00 risk alert, gap nudges, and Sunday digest fire at the wrong hour) |
 
 ## Run the demo
 
@@ -216,6 +234,15 @@ DSA       40  36  90.0%  🟢 SAFE      8   0  skip 1 -> 0
 Networks  40  20  50.0%  🔴 CRITICAL  0  40  skip 1 -> 43
 Gaps: 10:00-11:00 (60 min) before DSA | 12:00-14:00 (120 min) before Networks
 ```
+
+## Timezone
+
+Render containers run in **UTC** no matter which region you pick, but every
+user-facing clock in Lumina (trigger windows, `/status`, `/ask`, plans,
+digest, exam countdowns, calendar) reads the **`TIMEZONE`** env var —
+[IANA name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones),
+default `Asia/Kolkata`. Locally your machine's clock is used, so `uv run
+python -m bot.main` needs no `TIMEZONE`; on Render the blueprint sets it.
 
 ## Deploy to Render (free)
 

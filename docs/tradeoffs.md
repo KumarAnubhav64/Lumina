@@ -53,6 +53,12 @@ deduplication** via the `interaction_logs` unique key. Consequences:
   that week. Accepted: a missed recap beats a nagging bot.
 - The same loop is what the UptimeRobot keep-alive keeps running — the
   monitor is load-bearing, not decorative.
+- **Timezones.** Containers run in UTC regardless of region, so every
+  user-facing clock goes through `app/time.py`, which returns *naive*
+  wall-clock datetimes in `TIMEZONE` (default `Asia/Kolkata`). Naive
+  everywhere keeps `datetime.combine` comparisons and test injection
+  simple; the trade-off is that a user in another zone must set `TIMEZONE`
+  rather than having a per-chat clock (single-user MVP).
 
 ### 1.4 Single-user MVP (`ALLOWED_CHAT_IDS`)
 **Trade-off.** No user scoping on any table; the allowlist is the entire
