@@ -7,14 +7,23 @@ session closed, so touching the lazy `slot.subject` / `subject` relationship
 raised `DetachedInstanceError` → HTTP 500 (seen live on the deployed app).
 """
 
+import asyncio
 import datetime
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import app.main as api
 from models import academic, activity, bot, calendar  # noqa: F401 — register tables
-from models.academic import DayOfWeek, Subject, SubjectCoverage, TimetableSlot
+from models.academic import (
+    AttendanceLog,
+    AttendanceStatus,
+    DayOfWeek,
+    Subject,
+    SubjectCoverage,
+    TimetableSlot,
+)
 from models.base import Base
 
 
@@ -24,14 +33,14 @@ def db_session(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
-    monkeypatch.setattr("app.main.SessionLocal", Session)
+    monkeypatch.setattr(api, "SessionLocal", Session)
     return Session
 
 
 def _add_subject(db, name="DBMS", code="DBMS301"):
     subj = Subject(name=name, code=code, target_attendance_percentage=75.0)
     db.add(subj)
-    db.flush()
+    db.commit()
     return subj
 
 
@@ -94,3 +103,141 @@ class TestSyllabusEndpoint:
         assert row["covered"] == 18
         assert row["total"] == 25
         assert row["status"] in ("AHEAD", "ON_TRACK", "BEHIND")
+
+    def test_set_coverage(self, db_session):
+        with db_session() as db:
+            _add_subject(db)
+        result = api.syllabus_set(api.SyllabusRequest(subject="DBMS", covered=18, total=25))
+        assert result["name"] == "DBMS"
+        assert result["status"] in ("AHEAD", "ON_TRACK", "BEHIND")
+
+    def test_set_coverage_persists_and_lists(self, db_session):
+        with db_session() as db:
+            _add_subject(db)
+        api.syllabus_set(api.SyllabusRequest(subject="DBMS", covered=18, total=25))
+        listed = api.syllabus_list()["subjects"]
+        assert listed[0]["covered"] == 18
+        assert listed[0]["total"] == 25
+
+    def test_set_coverage_unknown_subject(self, db_session):
+        with pytest.raises(Exception) as exc:
+            api.syllabus_set(api.SyllabusRequest(subject="Nope", covered=1, total=2))
+        assert "Unknown subject" in str(exc.value)
+
+
+class TestActivityEndpoints:
+    def test_create_list_delete(self, db_session):
+        result = api.activities_create(api.ActivityRequest(name="DSA", minutes_per_day=240))
+        assert result["name"] == "DSA"
+        listed = api.activities_list()
+        assert listed["activities"][0]["name"] == "DSA"
+        assert api.activities_delete("DSA") == {"deleted": "DSA"}
+
+    def test_create_bad_duration(self, db_session):
+        with pytest.raises(Exception) as exc:
+            api.activities_create(api.ActivityRequest(name="DSA", minutes_per_day=0))
+        assert "minutes" in str(exc.value).lower() or "daily" in str(exc.value).lower()
+
+    def test_delete_missing(self, db_session):
+        with pytest.raises(Exception) as exc:
+            api.activities_delete("Nope")
+        assert "No daily goal" in str(exc.value)
+
+
+class TestExamEndpoints:
+    def test_create_list_delete(self, db_session):
+        with db_session() as db:
+            _add_subject(db)
+        result = api.exams_create(api.ExamRequest(subject="DBMS", date=datetime.date(2026, 11, 10), label="Endsem"))
+        assert result["label"] == "Endsem"
+        assert api.exams_list()["exams"][0]["label"] == "Endsem"
+        assert api.exams_delete("DBMS") == {"deleted": "DBMS"}
+
+    def test_create_unknown_subject(self, db_session):
+        with pytest.raises(Exception) as exc:
+            api.exams_create(api.ExamRequest(subject="Nope", date=datetime.date(2026, 11, 10)))
+        assert "Unknown subject" in str(exc.value)
+
+
+class TestCalendarEndpoints:
+    def test_create_list_delete(self, db_session):
+        result = api.calendar_events_create(
+            api.CalendarEventRequest(date=datetime.date(2026, 8, 15), title="Independence Day")
+        )
+        assert result["title"] == "Independence Day"
+        listed = api.calendar_events_list()
+        assert listed["events"][0]["title"] == "Independence Day"
+        assert api.calendar_events_delete(datetime.date(2026, 8, 15)) == {"deleted": "2026-08-15"}
+
+
+class TestSlotEndpoints:
+    def test_create_list_delete(self, db_session):
+        with db_session() as db:
+            _add_subject(db)
+        result = api.timetable_slots_create(
+            api.SlotRequest(day="MONDAY", start="09:00", end="09:55", subject="DBMS", room="R-101")
+        )
+        assert result["subject"] == "DBMS"
+        slots = api.timetable_slots_list()["slots"]
+        assert len(slots) == 1 and slots[0]["room"] == "R-101"
+        assert api.timetable_slots_delete("MONDAY", "09:00") == {"deleted": "MONDAY 09:00"}
+
+    def test_create_overlap(self, db_session):
+        with db_session() as db:
+            _add_subject(db)
+        api.timetable_slots_create(
+            api.SlotRequest(day="MONDAY", start="09:00", end="10:00", subject="DBMS")
+        )
+        with pytest.raises(Exception) as exc:
+            api.timetable_slots_create(
+                api.SlotRequest(day="MONDAY", start="09:30", end="10:30", subject="DBMS")
+            )
+        assert "Overlaps" in str(exc.value)
+
+    def test_create_bad_day(self, db_session):
+        with pytest.raises(Exception):
+            api.timetable_slots_create(
+                api.SlotRequest(day="FUNDAY", start="09:00", end="10:00", subject="DBMS")
+            )
+
+
+class TestReadEndpoints:
+    def test_gaps(self, db_session):
+        result = api.timetable_gaps()
+        assert "entries" in result and "gaps" in result and "now" in result
+
+    def test_digest(self, db_session):
+        result = api.weekly_digest()
+        assert "week_start" in result and "subjects" in result
+
+    def test_export(self, db_session):
+        resp = api.attendance_export()
+        assert "text/csv" in resp.media_type
+        assert "subject" in resp.body.decode()
+
+    def test_risk(self, db_session):
+        assert api.attendance_risk() == {"subjects": []}
+
+
+class TestAsyncEndpoints:
+    def test_ask(self, db_session, monkeypatch):
+        async def fake_answer(question, world_state):
+            return "deterministic answer"
+        monkeypatch.setattr(api, "answer_question", fake_answer)
+        result = asyncio.run(api.api_ask(api.AskRequest(question="hello")))
+        assert result["answer"] == "deterministic answer"
+
+    def test_explain(self, db_session, monkeypatch):
+        async def fake_explain(*args, **kwargs):
+            return "attend"
+        monkeypatch.setattr(api, "explain_attendance", fake_explain)
+        with db_session() as db:
+            subj = _add_subject(db)
+            # distinct dates — (subject_id, date) is unique
+            for i in range(3):
+                db.add(AttendanceLog(subject_id=subj.id, date=datetime.date(2026, 1, 1 + i), status=AttendanceStatus.PRESENT))
+            db.add(AttendanceLog(subject_id=subj.id, date=datetime.date(2026, 1, 5), status=AttendanceStatus.ABSENT))
+            db.commit()
+        result = asyncio.run(api.attendance_explain("DBMS"))
+        assert result["explanation"] == "attend"
+        assert result["snapshot"]["percentage"] == 75.0

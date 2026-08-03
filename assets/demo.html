@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Lumina demo</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0e1621; font: 15px/1.45 -apple-system, 'Segoe UI', Roboto, sans-serif; color: #f5f5f5; }
+  .chat { max-width: 720px; margin: 0 auto; padding: 16px 18px 24px; }
+  .head { display: flex; align-items: center; gap: 10px; padding: 10px 0 14px; border-bottom: 1px solid #17212b; }
+  .avatar { width: 44px; height: 44px; border-radius: 50%;
+    background: linear-gradient(135deg, #2aabee, #6f4ff2);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 20px; color: #fff; }
+  .head b { font-size: 16px; } .head span { color: #708499; font-size: 13px; }
+  .row { display: flex; flex-direction: column; align-items: flex-start; margin-top: 12px; }
+  .bubble { max-width: 86%; padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; }
+  .bubble.bot { background: #182533; border-top-left-radius: 4px; }
+  .bubble.user { background: #2b5278; border-top-right-radius: 4px; align-self: flex-end; }
+  .bubble.photo { align-self: flex-end; padding: 6px; }
+  .photo { width: 190px; height: 130px; border-radius: 8px; background: #223e5a;
+    display: flex; align-items: center; justify-content: center; font-size: 40px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .key { padding: 8px 16px; border-radius: 8px; font-size: 14px; border: 1px solid #4f9cf9; color: #6ab2ff; cursor: default; }
+  .key.ok { background: #2b5278; color: #eaf3ff; border-color: #3a6ea5; }
+  .key.warn { border-color: #c96f4e; color: #ff9d7a; }
+  .time { align-self: flex-end; font-size: 11px; color: #5d6f83; margin: 2px 6px 0 0; }
+</style></head>
+<body><div class="chat">
+  <div class="head"><div class="avatar">L</div>
+    <div><b>Lumina</b><br><span>bot · attends your timetable so you don't have to</span></div>
+  </div>
+  <div class="row" id="m0"><div class="bubble bot">Did you attend DBMS (09:00-09:55)?
+Tap one — takes a second.</div><div class="keys"><span class="key ok">✅ Present</span><span class="key neutral">❌ Absent</span><span class="key warn">↪ Cancelled</span></div><div class="time">09:00</div></div><div class="row" id="m1"><div class="bubble bot">Logged: DBMS on 2026-08-03 → Present. ✅</div><div class="time">11:11</div></div><div class="row" id="m2"><div class="bubble bot">⚠️ Attendance alert:
+🟡 DBMS: 75.0% (30/40)
+   You can skip at most 0 more class(es).
+🔴 Japanese: 75.0% (15/20)
+   Skip one more → you'll need 9 straight classes to recover.
+🔴 Networks: 50.0% (20/40)
+   Skip one more → you'll need 43 straight classes to recover.</div><div class="time">13:22</div></div><div class="row" id="m3"><div class="bubble bot">You have a 215-minute gap until Computer Graphics Lab at 13:30. Want to do DSA?</div><div class="keys"><span class="key ok">▶ Start now</span><span class="key neutral">Skip</span></div><div class="time">15:33</div></div><div class="row" id="m4"><div class="bubble user photo"><div class="photo">🖼</div></div><div class="time">17:44</div></div><div class="row" id="m5"><div class="bubble bot">📋 I read this from your photo:
+Weekly classes: 14
+
+📅 Schedule:
+Monday
+  09:00-09:55 DBMS (DBMS301)
+  13:30-16:25 Computer Graphics Lab 🧪 (CS-3101 Lab1)
+Tuesday
+  09:00-09:55 Advanced Computer Architecture (CS-3007)
+  10:00-10:55 DBMS (DBMS301)
+  13:30-14:25 Computer Graphics &amp; Multimedia (CS-3005)
+  14:30-15:25 Computer Graphics &amp; Multimedia (CS-3005)
+Wednesday
+  09:00-09:55 DBMS (DBMS301)
+  10:00-10:55 Operating System (CS-3003)
+  13:30-16:25 Computer Graphics Lab 🧪 (CS-3101 Lab1)
+Thursday
+  09:00-09:55 Advanced Computer Architecture (CS-3007)
+  13:30-14:25 Advanced Computer Architecture (CS-3007)
+  14:30-15:25 Entrepreneurship Development (HS-3001)
+Friday
+  09:00-09:55 DBMS (DBMS301)
+  13:30-16:25 Operating System Lab 🧪 (CS-3103 Lab1)
+
+Subjects (7):
+  Advanced Computer Architecture
+  Computer Graphics &amp; Multimedia
+  Computer Graphics Lab
+  DBMS
+  Entrepreneurship Development
+  Operating System
+  Operating System Lab
+⚠️ This replaces the current timetable (14 slots).
+Apply?</div><div class="keys"><span class="key ok">✅ Apply</span><span class="key neutral">↩ Retry</span><span class="key warn">❌ Cancel</span></div><div class="time">19:55</div></div>
+</div></body></html>

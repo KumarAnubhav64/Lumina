@@ -107,7 +107,7 @@ personal assistant, wrong for a support bot.
 
 ### 2.5 SQLite in tests, Postgres in prod
 **Trade-off.** Models use portable column types (no Postgres-only types), so
-the 315 tests run against in-memory SQLite — fast and dependency-free. The
+the 374 tests run against in-memory SQLite — fast and dependency-free. The
 gap: SQLite doesn't enforce everything Postgres does, and connection
 semantics differ, so the migration + a scratch-DB `upgrade head` check is
 the guardrail (see the deploy flow).
@@ -328,7 +328,7 @@ thin wrapper over a tested service.
 
 ## 9. Testing
 
-### 9.1 315 tests, pure logic tested directly
+### 9.1 374 tests, pure logic tested directly
 **Trade-off / optimization.** Pure functions get exhaustive edge-case tests
 (scheduling, gap math, parsers); services get SQLite-backed integration
 tests; the LLM is never called in tests (injectable fakes for both the Groq
@@ -345,6 +345,11 @@ signatures (e.g. `today: date | None = None`).
 Deploy runs `alembic upgrade head` at boot; the local check
 (`DATABASE_URL=sqlite:///… alembic upgrade head`) plus the boot-time
 idempotency catches schema drift before it reaches users.
+
+### 9.4 CI enforces the numbers the README quotes
+GitHub Actions runs the suite on every push with a `--cov-fail-under=80`
+gate, so "374 tests · 86% coverage" is a claim the repo must re-earn — the
+CI badge is live, the number is enforced, not asserted.
 
 ---
 

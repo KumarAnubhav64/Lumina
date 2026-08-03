@@ -110,7 +110,7 @@ This project has two layers:
 
 ## 5. Current status
 
-Everything is shipped, deployed, and green (315 tests).
+Everything is shipped, deployed, and green — **374 tests, 86% coverage**, enforced by CI on every push.
 
 | Slice | What it delivered | Status |
 | --- | --- | --- |

@@ -235,7 +235,9 @@ def activities_create(request: ActivityRequest):
             activity = add_activity(db, request.name, request.minutes_per_day)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        return {"name": activity.name, "minutes_per_day": activity.minutes_per_day}
+        # Snapshot inside the session — commit expires ORM attributes.
+        result = {"name": activity.name, "minutes_per_day": activity.minutes_per_day}
+    return result
 
 
 @app.delete("/api/activities/{name}")
@@ -302,7 +304,13 @@ def exams_create(request: ExamRequest):
             exam = add_exam(db, request.subject, request.date, request.label)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-    return {"subject": exam.subject.name, "exam_date": exam.exam_date.isoformat(), "label": exam.label}
+        # Snapshot inside the session — commit expires ORM attributes.
+        result = {
+            "subject": exam.subject.name,
+            "exam_date": exam.exam_date.isoformat(),
+            "label": exam.label,
+        }
+    return result
 
 
 @app.delete("/api/exams/{subject}")
@@ -336,7 +344,13 @@ def calendar_events_create(request: CalendarEventRequest):
             event = add_calendar_event(db, request.date, request.title, request.kind)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-    return {"date": event.event_date.isoformat(), "title": event.title, "kind": event.kind}
+        # Snapshot inside the session — commit expires ORM attributes.
+        result = {
+            "date": event.event_date.isoformat(),
+            "title": event.title,
+            "kind": event.kind,
+        }
+    return result
 
 
 @app.delete("/api/calendar/events")
@@ -377,13 +391,15 @@ def syllabus_set(request: SyllabusRequest):
             subject, snapshot = set_coverage(db, request.subject, request.covered, request.total)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-    return {
-        "name": subject.name,
-        "covered": snapshot.covered,
-        "total": snapshot.total,
-        "percentage": snapshot.percentage,
-        "status": snapshot.status,
-    }
+        # Snapshot inside the session — commit expires ORM attributes.
+        result = {
+            "name": subject.name,
+            "covered": snapshot.covered,
+            "total": snapshot.total,
+            "percentage": snapshot.percentage,
+            "status": snapshot.status,
+        }
+    return result
 
 
 @app.get("/api/timetable/slots")
@@ -425,12 +441,14 @@ def timetable_slots_create(request: SlotRequest):
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-    return {
-        "day": day.value,
-        "start": start.isoformat(),
-        "end": end.isoformat(),
-        "subject": slot.subject.name,
-    }
+        # Snapshot inside the session — commit expires ORM attributes.
+        result = {
+            "day": day.value,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "subject": slot.subject.name,
+        }
+    return result
 
 
 @app.delete("/api/timetable/slots")

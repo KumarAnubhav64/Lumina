@@ -430,9 +430,10 @@ def calendar_usage_text() -> str:
 _CALENDAR_ICON = {"HOLIDAY": "🎉", "EXAM": "📝", "OTHER": "📌"}
 
 
-def calendar_added_text(event: CalendarEvent) -> str:
-    icon = _CALENDAR_ICON.get(event.kind, "📌")
-    return f"✅ {icon} {event.title} on {event.event_date.strftime('%b %d, %Y')} ({event.kind})."
+def calendar_added_text(title: str, event_date: date, kind: str) -> str:
+    """Takes primitives (not the ORM row) so rendering stays pure."""
+    icon = _CALENDAR_ICON.get(kind, "📌")
+    return f"✅ {icon} {title} on {event_date.strftime('%b %d, %Y')} ({kind})."
 
 
 def calendar_removed_text(event_date: date, title: str | None) -> str:

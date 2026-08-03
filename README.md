@@ -1,10 +1,27 @@
 # Lumina — Agentic Academic OS
 
-Lumina is an agentic system that observes academic schedules, reasons about constraints (attendance, time, energy), and acts proactively to protect both institutional requirements and personal goals.
+<p align="center">
+  <a href="https://github.com/KumarAnubhav64/Lumina/actions"><img src="https://img.shields.io/github/actions/workflow/status/KumarAnubhav64/Lumina/tests.yml?label=CI&logo=github" alt="CI"></a>
+  <img src="https://img.shields.io/badge/coverage-86%25-2ea44f" alt="86% test coverage">
+  <img src="https://img.shields.io/badge/cost-%240%2Fmo-brightgreen" alt="runs on free tiers">
+</p>
 
-Lumina is **not a chatbot** — it's a task-oriented agent that notices opportunity and risk before you do.
+A Telegram bot that **watches your college timetable and negotiates your free
+time** — it logs attendance in one tap, tells you *exactly how many classes you
+can skip before the 75% cliff*, schedules your daily goals into your free gaps,
+and nudges you before it's too late.
 
-> Full design philosophy, architecture, and roadmap live in [`design.md`](design.md) — this README is the practical, current guide. Every non-obvious decision (free-tier constraints, token budgets, nudge discipline, scheduler trade-offs) is documented in [`docs/tradeoffs.md`](docs/tradeoffs.md); the layered architecture, data flows, and diagrams live in [`docs/architecture.md`](docs/architecture.md).
+<img src="assets/demo.png" alt="Lumina demo — one-tap logging, the recovery-cliff alert, a gap nudge, and a /scan preview" width="640">
+
+**The one architectural idea:** a **deterministic core** does all the math —
+attendance risk, gap detection, scheduling, negotiation — and the LLM only
+*phrases* the results. Lumina never guesses a number and never decides for you;
+it notices opportunity and risk before you do.
+
+**Where to go next:** [`design.md`](design.md) is the philosophy ·
+[`docs/architecture.md`](docs/architecture.md) has the diagrams ·
+[`docs/tradeoffs.md`](docs/tradeoffs.md) documents every trade-off. Or keep
+scrolling for the practical, current guide.
 
 ## Current status
 
@@ -55,7 +72,7 @@ services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (315 tests)
+tests/        pytest suite (374 tests · 86% coverage · CI on every push)
 docs/         engineering trade-offs (tradeoffs.md) + architecture & diagrams (architecture.md)
 ```
 

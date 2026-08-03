@@ -311,8 +311,10 @@ async def add_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await update.effective_message.reply_text(str(exc))
             return
         plan = plan_for_day(db, local_today())
+        # Snapshot inside the session — commit expires ORM attributes.
+        added_name, added_minutes = activity.name, activity.minutes_per_day
     await update.effective_message.reply_text(
-        messages.activity_added_text(activity.name, activity.minutes_per_day, min_minutes)
+        messages.activity_added_text(added_name, added_minutes, min_minutes)
         + "\n\n"
         + messages.activity_plan_text(plan)
     )
@@ -442,10 +444,13 @@ async def _handle_scan_callback(query, data: str) -> None:
 
 
 async def _handle_gap_callback(query, data: str) -> None:
+    # Format: gap:<YYYY-MM-DD>:<HH:MM>:<DO|SKIP> — five colon-separated
+    # segments because the start time contains a colon. A naive split that
+    # assumed four segments silently dropped every tap.
     parts = data.split(":")
-    if len(parts) != 4:
+    if len(parts) != 5:
         return
-    _prefix, day_str, start_str, action = parts
+    _prefix, _day_str, _hour, _minute, action = parts
     if action == "DO":
         await query.edit_message_text("Nice — go get it! 💪")
     else:
@@ -630,7 +635,9 @@ async def calendar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             except ValueError as exc:
                 await update.effective_message.reply_text(str(exc))
                 return
-        await update.effective_message.reply_text(messages.calendar_added_text(event))
+            # Snapshot inside the session — commit expires ORM attributes.
+            added = (event.title, event.event_date, event.kind)
+        await update.effective_message.reply_text(messages.calendar_added_text(*added))
         return
     if action == "del":
         if len(args) < 2:
@@ -715,8 +722,10 @@ async def syllabus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         except ValueError as exc:
             await update.effective_message.reply_text(str(exc))
             return
+        # Snapshot inside the session — commit expires ORM attributes.
+        subject_name = subject.name
     await update.effective_message.reply_text(
-        messages.syllabus_set_text(subject.name, snapshot)
+        messages.syllabus_set_text(subject_name, snapshot)
     )
 
 
