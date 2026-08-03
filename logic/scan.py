@@ -66,22 +66,28 @@ class ParsedTimetable:
         return len(self.slots)
 
 
-def extract_json(raw: str) -> object:
+def extract_json(raw: str, array_key: str = "slots") -> object:
     """Pull JSON out of model output — tolerates ``` fences, prose around the
-    JSON, and (as a fallback) a bare array, which is wrapped as {"slots": ...}."""
+    JSON, and (as a fallback) a bare array, wrapped as {array_key: ...}
+    (defaults to "slots" for timetables; calendar parsing passes "events")."""
     if not isinstance(raw, str):
         raise ValueError("model did not return text")
     text = raw.strip()
     text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s*```$", "", text)
 
-    # 1) A JSON object (the instructed shape).
-    start, end = text.find("{"), text.rfind("}")
-    if start != -1 and end > start:
-        try:
-            return json.loads(text[start : end + 1])
-        except json.JSONDecodeError:
-            pass
+    # 1) A JSON object (the instructed shape). If the text starts with '[',
+    # it's a bare array — skip object extraction so a single-element array's
+    # inner object isn't captured (the array fallback below wraps it).
+    if not text.startswith("["):
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                data = json.loads(text[start : end + 1])
+                if isinstance(data, dict):
+                    return data
+            except json.JSONDecodeError:
+                pass
 
     # 2) Fallback: a bare array — the model forgot the wrapper.
     start, end = text.find("["), text.rfind("]")
@@ -89,7 +95,7 @@ def extract_json(raw: str) -> object:
         try:
             data = json.loads(text[start : end + 1])
             if isinstance(data, list):
-                return {"slots": data}
+                return {array_key: data}
         except json.JSONDecodeError:
             pass
 

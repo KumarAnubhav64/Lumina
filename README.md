@@ -4,7 +4,7 @@ Lumina is an agentic system that observes academic schedules, reasons about cons
 
 Lumina is **not a chatbot** — it's a task-oriented agent that notices opportunity and risk before you do.
 
-> Full design philosophy, architecture, and roadmap live in [`design.md`](design.md) — this README is the practical, current guide.
+> Full design philosophy, architecture, and roadmap live in [`design.md`](design.md) — this README is the practical, current guide. Every non-obvious decision (free-tier constraints, token budgets, nudge discipline, scheduler trade-offs) is documented in [`docs/tradeoffs.md`](docs/tradeoffs.md).
 
 ## Current status
 
@@ -19,6 +19,8 @@ Lumina is **not a chatbot** — it's a task-oriented agent that notices opportun
 | **Slice F** — timetable from photo (`/scan`, vision extraction → confirm → DB) | ✅ |
 | **Slice G** — read-only `/ask` (conversational Q&A over computed facts, with memory) | ✅ |
 | **Slice H** — daily activity goals (`/add DSA 4h`), scheduled deterministically into free gaps | ✅ |
+| **Slice I** — habit negotiation: minimum-viable-effort floors (`/add DSA 4h min 1h`), busy-day scaling, plans renegotiate on timetable change | ✅ |
+| **Slice J** — exams w/ countdowns, syllabus coverage, calendar ingestion (text + photo), manual `/edit`, weekly digest, CSV export | ✅ |
 | **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
@@ -36,7 +38,8 @@ services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (218 tests)
+tests/        pytest suite (310 tests)
+docs/         engineering trade-offs & optimizations (tradeoffs.md)
 ```
 
 ## Setup
@@ -89,7 +92,7 @@ What it does (all deterministic — no LLM):
 - **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
 - **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
-Commands: `/start`, `/report`, `/status`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration>`, `/activities`, `/remove <name>`
+Commands: `/start`, `/report`, `/status`, `/edit`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration> [min <duration>]`, `/activities`, `/remove <name>`, `/exam`, `/calendar`, `/syllabus`, `/export`, `/digest`
 
 ### Slice F — timetable from a photo
 
@@ -155,6 +158,46 @@ Example (real Monday):
 16:25-16:50  DSA (25 min)    ← overflow
 16:50-17:20  Japanese (30 min)
 ```
+
+### Slice I — habit negotiation (minimum-viable-effort)
+
+Every daily goal can carry a **viable floor**: `/add DSA 4h min 1h`. The
+planning core (`plan_for_day`) now negotiates (design.md §10 Phase 2,
+deterministically):
+
+- **Full first, floor second** — a goal that can't fit in full is
+  renegotiated down to its floor (never abandoned if the floor fits), and
+  the plan reports it: "📉 DSA: goal 4h, fit 1h — scaled down."
+- **Busy-day scaling** — a day with ≥5 classes scales every goal to 50%,
+  and `min` can never be undercut.
+- **Plans renegotiate automatically** — plans are computed on demand, so
+  editing/scanning the timetable instantly re-plans the day.
+
+Without an explicit `min`, a default of `max(15, minutes//4)` applies.
+
+### Slice J — exams, syllabus, calendar, edit, digest, export
+
+- **`/exam`** — `add <subject> <YYYY-MM-DD> [label]` (e.g. `/exam add DBMS
+  2026-11-10 Endsem`). `/status` and `/exam` show the countdown plus the
+  *classes-left-before-the-exam* constraint: "📝 DBMS (Endsem): in 10d — 6
+  classes left".
+- **`/syllabus`** — `/syllabus DBMS 18/25` tracks covered/total topics
+  (AHEAD/ON_TRACK/BEHIND); the risk picture now includes how much of the
+  syllabus is already done.
+- **`/calendar`** — text ingestion (`/calendar add 2026-08-15 Independence
+  Day`, kind auto-detected as HOLIDAY/EXAM/OTHER) or **photo ingestion**
+  (`/calendar scan` → Groq vision → confirm → write, same flow as `/scan`).
+  A HOLIDAY event makes that date a free day in the activity plan.
+- **`/edit`** — fix a single timetable slot without re-scanning a photo
+  (re-scan replaces *everything*): `/edit mon 09:00-09:55 DBMS R-101`,
+  `/edit del mon 09:00`, `/edit clear`.
+- **`/export`** — full attendance history as a CSV document.
+- **`/digest`** — the deterministic week-in-review (also sent automatically
+  Sundays 19:00, once per week, gated by `/silent`).
+
+All of Slice J is also exposed via the API: `/api/exams`, `/api/syllabus`,
+`/api/calendar/events`, `/api/timetable/slots`, `/api/attendance/export`
+(CSV), `/api/digest/weekly`.
 
 ### Slice E — the LLM explainer
 

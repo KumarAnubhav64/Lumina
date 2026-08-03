@@ -10,16 +10,14 @@ Rule (design.md §11): the model proposes, deterministic code writes.
 from __future__ import annotations
 
 import base64
-import io
 import re
 from dataclasses import dataclass
 
-import groq
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from logic.scan import ParsedSubject, ParsedTimetable, parse_timetable_json
 from models.academic import DayOfWeek, Subject, TimetableSlot
+from services.vision import VisionError, call_vision, groq_client, prepare_image
 
 VISION_SYSTEM_PROMPT = (
     "You extract weekly college timetables from photos into strict JSON. "
@@ -52,7 +50,7 @@ CORRECTIVE_PROMPT = (
 )
 
 
-class ScanError(Exception):
+class ScanError(VisionError):
     """User-facing failure extracting/parsing a timetable photo."""
 
 
@@ -71,83 +69,6 @@ class ScanResult:
     slots_written: int
 
 
-def _groq_client() -> groq.Groq:
-    if not settings.GROQ_API_KEY:
-        raise ScanError("GROQ_API_KEY is not set — add it to .env to scan a timetable photo.")
-    return groq.Groq(api_key=settings.GROQ_API_KEY)
-
-
-_THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
-
-
-def _strip_think_blocks(text: str) -> str:
-    """qwen-family models sometimes emit <think> reasoning blocks — drop them.
-
-    Handles both closed blocks and a dangling unclosed opener (the exact
-    pathology seen live: thinking burned the whole budget, so the block
-    never closed — the block and any trailing partial reasoning are removed
-    entirely).
-    """
-    return _THINK_RE.sub("", text).strip()
-
-
-def _prepare_image(image_bytes: bytes, mime: str = "image/jpeg") -> tuple[bytes, str]:
-    """Downscale + re-encode the photo so the vision call fits the free-tier
-    TPM budget (big images starve the answer's token allowance). Falls back
-    to the original bytes on any failure.
-    """
-    try:
-        from PIL import Image, ImageOps
-
-        image = Image.open(io.BytesIO(image_bytes))
-        # Phone cameras record rotation as an EXIF tag; without applying it
-        # the timetable can reach the vision model sideways (thumbnail() does
-        # not transpose). Real photos are the whole point of /scan.
-        image = ImageOps.exif_transpose(image)
-        image = image.convert("RGB")
-        image.thumbnail((1024, 1024), Image.LANCZOS)
-        out = io.BytesIO()
-        image.save(out, format="JPEG", quality=85)
-        return out.getvalue(), "image/jpeg"
-    except Exception:
-        return image_bytes, mime
-
-
-def _call_vision(
-    client: object, b64: str, mime: str, corrective: bool = False
-) -> str:
-    """One vision-model call; returns the raw text (which may not be JSON)."""
-    user_text = (
-        CORRECTIVE_PROMPT if corrective else "Extract the timetable from this photo."
-    )
-    kwargs: dict = {
-        "model": settings.GROQ_VISION_MODEL,
-        "temperature": 0,
-        "max_tokens": 3000,
-        "messages": [
-            {"role": "system", "content": VISION_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": user_text},
-                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
-                ],
-            },
-        ],
-    }
-    # qwen3.6-27b thinks by default and can burn the whole token budget before
-    # emitting JSON — turn reasoning off for direct structured output. Some
-    # models reject the kwarg; degrade gracefully to a plain call (think-block
-    # stripping + the corrective retry still cover the output).
-    try:
-        kwargs["reasoning_effort"] = "none"
-        completion = client.chat.completions.create(**kwargs)
-    except (groq.BadRequestError, TypeError):
-        kwargs.pop("reasoning_effort", None)
-        completion = client.chat.completions.create(**kwargs)
-    return _strip_think_blocks(completion.choices[0].message.content or "").strip()
-
-
 def extract_timetable(
     image_bytes: bytes,
     mime: str = "image/jpeg",
@@ -161,19 +82,21 @@ def extract_timetable(
     """
     if not image_bytes:
         raise ScanError("Empty image.")
-    if client is None:
-        client = _groq_client()
-    image_bytes, mime = _prepare_image(image_bytes, mime)
+    image_bytes, mime = prepare_image(image_bytes, mime)
     b64 = base64.b64encode(image_bytes).decode("ascii")
     try:
-        text = _call_vision(client, b64, mime)
+        if client is None:
+            client = groq_client()
+        text = call_vision(client, b64, mime, VISION_SYSTEM_PROMPT, "Extract the timetable from this photo.")
         if not text:
             raise ScanError("The vision model returned nothing.")
         try:
             return parse_timetable_json(text)
         except ValueError:
             # One corrective retry — the model often repairs the format.
-            retry_text = _call_vision(client, b64, mime, corrective=True)
+            retry_text = call_vision(
+                client, b64, mime, VISION_SYSTEM_PROMPT, CORRECTIVE_PROMPT, corrective=True
+            )
             if not retry_text:
                 raise ScanError("The vision model returned nothing.")
             try:
@@ -185,6 +108,8 @@ def extract_timetable(
                 ) from exc
     except ScanError:
         raise
+    except VisionError as exc:
+        raise ScanError(str(exc)) from exc
     except Exception as exc:
         # Rate limits (free tier), network failures, revoked keys — the bot
         # should reply gracefully, not hit the error handler silently.

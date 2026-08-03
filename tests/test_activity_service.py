@@ -87,3 +87,40 @@ class TestPlanForDay:
         plan = plan_for_day(db, date(2026, 8, 3))
         assert plan.sessions == ()
         assert plan.unscheduled == ()
+
+
+class TestNegotiation:
+    def test_min_floor_defaults_to_none(self, db):
+        activity = add_activity(db, "DSA", 240)
+        assert activity.min_minutes_per_day is None
+
+    def test_explicit_min_stored(self, db):
+        activity = add_activity(db, "DSA", 240, min_minutes=60)
+        assert activity.min_minutes_per_day == 60
+
+    def test_invalid_min_raises(self, db):
+        with pytest.raises(ValueError, match="Minimum"):
+            add_activity(db, "DSA", 240, min_minutes=300)
+        with pytest.raises(ValueError, match="Minimum"):
+            add_activity(db, "DSA", 240, min_minutes=0)
+
+    def test_renegotiates_when_full_does_not_fit(self, db):
+        # One late class → only the 21:00-22:00 end-of-day window (60 min).
+        _add_class(db, "CS-3001", "DBMS", DayOfWeek.MONDAY, time(20, 0), time(21, 0))
+        add_activity(db, "DSA", 240, min_minutes=60)
+        plan = plan_for_day(db, date(2026, 8, 3))
+        assert sum(s.minutes for s in plan.sessions) == 60
+        assert plan.scaled == (("DSA", 240, 60),)
+        assert plan.unscheduled == ()
+
+    def test_busy_day_scales_goals_to_half(self, db):
+        # 5 back-to-back classes 09:00-14:00 → busy day → DSA target 120.
+        for i in range(5):
+            _add_class(
+                db, f"CS-300{i}", f"Subj{i}", DayOfWeek.MONDAY, time(9 + i, 0), time(10 + i, 0)
+            )
+        add_activity(db, "DSA", 240)  # default floor 60
+        plan = plan_for_day(db, date(2026, 8, 3))
+        assert sum(s.minutes for s in plan.sessions) == 120
+        assert plan.scaled == (("DSA", 240, 120),)
+        assert plan.unscheduled == ()

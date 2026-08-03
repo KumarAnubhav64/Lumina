@@ -6,30 +6,38 @@ rules beyond the allowlist.
 
 from __future__ import annotations
 
+import io
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time
 
-from telegram import Update
+from telegram import InputFile, Update
 from telegram.ext import ContextTypes
 
 from agents.assistant import answer_question
 from agents.explainer import explain_attendance
 from app.config import settings
 from app.db import SessionLocal
-from bot import messages, scan_flow
+from bot import calendar_scan_flow, messages, scan_flow
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_class, current_gap, find_gaps, next_class
-from models.academic import AttendanceLog, AttendanceStatus, Subject
-from services.assistant_service import add_message, build_world_state, recent_messages
+from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject
 from services.activity_service import (
     add_activity as create_activity,
     list_activities,
     plan_for_day,
     remove_activity as delete_activity,
 )
+from services.assistant_service import add_message, build_world_state, recent_messages
 from services.attendance_service import counts_for_subject, find_subject, risk_report
+from services.calendar_scan_service import CalendarScanError, extract_calendar
+from services.calendar_service import add_event, apply_parsed_events, list_events, remove_event
+from services.coverage_service import list_coverage, set_coverage
+from services.digest_service import build_weekly_digest
+from services.exam_service import add_exam, list_exams, remove_exam
+from services.export_service import attendance_csv_text
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
+from services.timetable_edit_service import clear_timetable, delete_slot, list_slots, upsert_slot
 from services.timetable_service import (
     TimetableEntry,
     entries_for_date,
@@ -71,6 +79,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     with SessionLocal() as db:
         entries = entries_for_date(db, today)
         plan = plan_for_day(db, today)
+        exams = list_exams(db)
     slots = slots_for_entries(entries)
     cls = current_class(slots, now)
     gap = current_gap(slots, now)
@@ -78,7 +87,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     in_class = entry_for_slot(entries, cls) if cls else None
     upcoming = entry_for_slot(entries, nxt) if nxt else None
     await update.effective_message.reply_text(
-        messages.day_status_text(entries, find_gaps(slots), now, in_class, gap, upcoming, plan)
+        messages.day_status_text(entries, find_gaps(slots), now, in_class, gap, upcoming, plan, exams)
     )
 
 
@@ -148,14 +157,36 @@ async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Process a photo only when a /scan flow is awaiting one."""
+    """Process a photo only when a /scan or /calendar scan flow is awaiting one."""
     if not await _authorized(update):
         return
     chat_id = update.effective_chat.id
-    if not scan_flow.awaiting_photo(chat_id):
-        return  # not in a scan flow — ignore the photo
-    scan_flow.photo_received(chat_id)
+    awaiting_scan = scan_flow.awaiting_photo(chat_id)
+    awaiting_calendar = calendar_scan_flow.awaiting_photo(chat_id)
+    if not awaiting_scan and not awaiting_calendar:
+        return  # not in any photo flow — ignore the photo
 
+    if awaiting_calendar and not awaiting_scan:
+        calendar_scan_flow.photo_received(chat_id)
+        photo = update.message.photo[-1]  # largest size
+        file = await context.bot.get_file(photo.file_id)
+        image_bytes = bytes(await file.download_as_bytearray())
+        try:
+            events = extract_calendar(image_bytes)
+        except CalendarScanError as exc:
+            calendar_scan_flow.retry(chat_id)
+            await update.effective_message.reply_text(
+                messages.scan_failed_text(str(exc)) + "\n\nSend another photo, or /cancel."
+            )
+            return
+        calendar_scan_flow.store(chat_id, events)
+        await update.effective_message.reply_text(
+            messages.calendar_scan_preview_text(events),
+            reply_markup=messages.calendar_scan_preview_markup(),
+        )
+        return
+
+    scan_flow.photo_received(chat_id)
     photo = update.message.photo[-1]  # largest size
     file = await context.bot.get_file(photo.file_id)
     image_bytes = bytes(await file.download_as_bytearray())
@@ -178,6 +209,58 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 _DURATION_RE = re.compile(r"^(\d+)(h|hr|hrs|min|m)?$", re.IGNORECASE)
 
+_DAY_ALIASES = {
+    "mon": DayOfWeek.MONDAY, "monday": DayOfWeek.MONDAY,
+    "tue": DayOfWeek.TUESDAY, "tues": DayOfWeek.TUESDAY, "tuesday": DayOfWeek.TUESDAY,
+    "wed": DayOfWeek.WEDNESDAY, "wednesday": DayOfWeek.WEDNESDAY,
+    "thu": DayOfWeek.THURSDAY, "thur": DayOfWeek.THURSDAY,
+    "thurs": DayOfWeek.THURSDAY, "thursday": DayOfWeek.THURSDAY,
+    "fri": DayOfWeek.FRIDAY, "friday": DayOfWeek.FRIDAY,
+    "sat": DayOfWeek.SATURDAY, "saturday": DayOfWeek.SATURDAY,
+    "sun": DayOfWeek.SUNDAY, "sunday": DayOfWeek.SUNDAY,
+}
+
+_TIME_RANGE_RE = re.compile(r"^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$")
+_CLOCK_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def _parse_day(raw: str) -> DayOfWeek | None:
+    return _DAY_ALIASES.get(raw.strip().lower())
+
+
+def _parse_time_range(raw: str) -> tuple[time, time] | None:
+    """Parse '09:00-09:55' into (start, end); None on garbage or start >= end."""
+    m = _TIME_RANGE_RE.match(raw.strip())
+    if m is None:
+        return None
+    h1, m1, h2, m2 = (int(g) for g in m.groups())
+    try:
+        start, end = time(h1, m1), time(h2, m2)
+    except ValueError:
+        return None
+    if start >= end:
+        return None
+    return start, end
+
+
+def _parse_clock(raw: str) -> time | None:
+    """Parse '09:00' into a time; None on garbage."""
+    m = _CLOCK_RE.match(raw.strip())
+    if m is None:
+        return None
+    h, minute = (int(g) for g in m.groups())
+    try:
+        return time(h, minute)
+    except ValueError:
+        return None
+
+
+def _parse_date_arg(raw: str) -> date | None:
+    try:
+        return date.fromisoformat(raw.strip())
+    except ValueError:
+        return None
+
 
 def _parse_duration(raw: str) -> int | None:
     """Parse '4h' → 240, '30min'/'30m' → 30, '90' → 90; None on garbage."""
@@ -191,13 +274,29 @@ def _parse_duration(raw: str) -> int | None:
 
 
 async def add_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Slice H: add a daily goal — /add DSA 4h, /add Japanese 30min."""
+    """Slice H/I: add a daily goal — /add DSA 4h, /add Japanese 30min,
+    /add DSA 4h min 1h (viable-effort floor for negotiation)."""
     if not await _authorized(update):
         return
-    if not context.args:
+    args = list(context.args or [])
+    if not args:
         await update.effective_message.reply_text(messages.activity_usage_text())
         return
-    *name_parts, duration_raw = context.args
+    min_minutes = None
+    if any(a.lower() == "min" for a in args):
+        idx = next(i for i, a in enumerate(args) if a.lower() == "min")
+        if idx + 1 >= len(args):
+            await update.effective_message.reply_text(messages.activity_usage_text())
+            return
+        min_minutes = _parse_duration(args[idx + 1])
+        if min_minutes is None:
+            await update.effective_message.reply_text(messages.activity_usage_text())
+            return
+        args = args[:idx]
+    if len(args) < 2:
+        await update.effective_message.reply_text(messages.activity_usage_text())
+        return
+    *name_parts, duration_raw = args
     minutes = _parse_duration(duration_raw)
     if minutes is None or not name_parts:
         await update.effective_message.reply_text(messages.activity_usage_text())
@@ -205,13 +304,13 @@ async def add_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     name = " ".join(name_parts).strip()
     with SessionLocal() as db:
         try:
-            activity = create_activity(db, name, minutes)
+            activity = create_activity(db, name, minutes, min_minutes=min_minutes)
         except ValueError as exc:
             await update.effective_message.reply_text(str(exc))
             return
         plan = plan_for_day(db, date.today())
     await update.effective_message.reply_text(
-        messages.activity_added_text(activity.name, activity.minutes_per_day)
+        messages.activity_added_text(activity.name, activity.minutes_per_day, min_minutes)
         + "\n\n"
         + messages.activity_plan_text(plan)
     )
@@ -286,6 +385,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _handle_gap_callback(query, data)
     elif data.startswith("scan:"):
         await _handle_scan_callback(query, data)
+    elif data.startswith("calscan:"):
+        await _handle_calscan_callback(query, data)
 
 
 async def _handle_log_callback(query, data: str) -> None:
@@ -349,4 +450,278 @@ async def _handle_gap_callback(query, data: str) -> None:
         await query.edit_message_text("Skipped. I'll catch you at the next gap.")
 
 
+async def _handle_calscan_callback(query, data: str) -> None:
+    """Confirm /calendar scan: add the extracted events, retry, or cancel."""
+    chat_id = query.message.chat.id
+    action = data.split(":", 1)[1] if ":" in data else ""
+    if action == "apply":
+        pending = calendar_scan_flow.take(chat_id)
+        if pending is None:
+            await query.edit_message_text("This scan has expired — run /calendar scan again.")
+            return
+        with SessionLocal() as db:
+            result = apply_parsed_events(db, pending.events)
+        await query.edit_message_text(
+            messages.calendar_scan_applied_text(result.added, result.skipped)
+        )
+    elif action == "retry":
+        calendar_scan_flow.retry(chat_id)
+        await query.edit_message_text(messages.calendar_scan_instructions_text())
+    else:  # cancel
+        calendar_scan_flow.cancel(chat_id)
+        await query.edit_message_text(messages.scan_cancelled_text())
 
+
+# --- manual timetable editing (/edit) ---------------------------------------
+
+
+async def edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Fix a single timetable slot without re-scanning a photo.
+
+    /edit                     → list the timetable + usage
+    /edit <day> <HH:MM-HH:MM> <subject> [room]   → set/replace a slot
+    /edit del <day> <HH:MM>   → delete a slot
+    /edit clear               → wipe the timetable
+    """
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args:
+        with SessionLocal() as db:
+            slots = list_slots(db)
+        await update.effective_message.reply_text(
+            messages.timetable_text(slots) + "\n\n" + messages.edit_usage_text()
+        )
+        return
+    if args[0].lower() == "clear":
+        with SessionLocal() as db:
+            count = clear_timetable(db)
+        await update.effective_message.reply_text(messages.edit_cleared_text(count))
+        return
+    if args[0].lower() == "del":
+        if len(args) < 3:
+            await update.effective_message.reply_text(messages.edit_usage_text())
+            return
+        day = _parse_day(args[1])
+        start = _parse_clock(args[2])
+        if day is None or start is None:
+            await update.effective_message.reply_text(messages.edit_usage_text())
+            return
+        with SessionLocal() as db:
+            removed = delete_slot(db, day, start)
+        await update.effective_message.reply_text(
+            messages.edit_deleted_text(day, start)
+            if removed
+            else messages.edit_not_found_text(day, start)
+        )
+        return
+    if len(args) < 3:
+        await update.effective_message.reply_text(messages.edit_usage_text())
+        return
+    day = _parse_day(args[0])
+    time_range = _parse_time_range(args[1])
+    if day is None or time_range is None:
+        await update.effective_message.reply_text(messages.edit_usage_text())
+        return
+    start, end = time_range
+    subject_arg = args[2]
+    room = " ".join(args[3:]).strip() or None
+    is_lab = "lab" in subject_arg.lower()
+    with SessionLocal() as db:
+        try:
+            slot = upsert_slot(db, day, start, end, subject_arg, room=room, is_lab=is_lab)
+        except ValueError as exc:
+            await update.effective_message.reply_text(str(exc))
+            return
+        subject_name = slot.subject.name
+    await update.effective_message.reply_text(
+        messages.edit_ok_text(day, start, end, subject_name, room)
+    )
+
+
+# --- exams (/exam) ----------------------------------------------------------
+
+
+async def exam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Exam countdowns — /exam, /exam add, /exam del."""
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args or args[0].lower() in ("list",):
+        with SessionLocal() as db:
+            exams = list_exams(db)
+        await update.effective_message.reply_text(messages.exam_list_text(exams))
+        return
+    action = args[0].lower()
+    if action == "add":
+        date_idx = next(
+            (i for i, a in enumerate(args[1:], 1) if _parse_date_arg(a) is not None),
+            None,
+        )
+        if date_idx is None or date_idx <= 1:
+            await update.effective_message.reply_text(messages.exam_usage_text())
+            return
+        subject_arg = " ".join(args[1:date_idx]).strip()
+        exam_date = _parse_date_arg(args[date_idx])
+        label = " ".join(args[date_idx + 1 :]).strip() or None
+        if not subject_arg or exam_date is None:
+            await update.effective_message.reply_text(messages.exam_usage_text())
+            return
+        with SessionLocal() as db:
+            try:
+                created = add_exam(db, subject_arg, exam_date, label)
+            except ValueError as exc:
+                await update.effective_message.reply_text(str(exc))
+                return
+            subject_name = created.subject.name
+        await update.effective_message.reply_text(
+            messages.exam_added_text(subject_name, exam_date, label)
+        )
+        return
+    if action == "del":
+        subject_arg = " ".join(args[1:]).strip()
+        if not subject_arg:
+            await update.effective_message.reply_text(messages.exam_usage_text())
+            return
+        with SessionLocal() as db:
+            removed = remove_exam(db, subject_arg)
+        await update.effective_message.reply_text(
+            messages.exam_removed_text(subject_arg)
+            if removed
+            else f"No exam found for '{subject_arg}'."
+        )
+        return
+    await update.effective_message.reply_text(messages.exam_usage_text())
+
+
+# --- academic calendar (/calendar) -------------------------------------------
+
+
+async def calendar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Academic calendar — /calendar, add, del, scan (photo ingestion)."""
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args or args[0].lower() == "list":
+        with SessionLocal() as db:
+            events = list_events(db)
+        await update.effective_message.reply_text(messages.calendar_list_text(events))
+        return
+    action = args[0].lower()
+    if action == "scan":
+        calendar_scan_flow.begin(update.effective_chat.id)
+        await update.effective_message.reply_text(messages.calendar_scan_instructions_text())
+        return
+    if action == "add":
+        if len(args) < 3:
+            await update.effective_message.reply_text(messages.calendar_usage_text())
+            return
+        event_date = _parse_date_arg(args[1])
+        title = " ".join(args[2:]).strip()
+        if event_date is None or not title:
+            await update.effective_message.reply_text(messages.calendar_usage_text())
+            return
+        with SessionLocal() as db:
+            try:
+                event = add_event(db, event_date, title, kind="AUTO")
+            except ValueError as exc:
+                await update.effective_message.reply_text(str(exc))
+                return
+        await update.effective_message.reply_text(messages.calendar_added_text(event))
+        return
+    if action == "del":
+        if len(args) < 2:
+            await update.effective_message.reply_text(messages.calendar_usage_text())
+            return
+        event_date = _parse_date_arg(args[1])
+        title = " ".join(args[2:]).strip() or None
+        if event_date is None:
+            await update.effective_message.reply_text(messages.calendar_usage_text())
+            return
+        with SessionLocal() as db:
+            removed = remove_event(db, event_date, title)
+        await update.effective_message.reply_text(
+            messages.calendar_removed_text(event_date, title)
+            if removed
+            else messages.calendar_not_found_text(event_date, title)
+        )
+        return
+    await update.effective_message.reply_text(messages.calendar_usage_text())
+
+
+# --- CSV export (/export) ----------------------------------------------------
+
+
+async def export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send the full attendance history as a CSV document."""
+    if not await _authorized(update):
+        return
+    with SessionLocal() as db:
+        csv_text = attendance_csv_text(db)
+    if csv_text.count("\n") <= 1:  # header only
+        await update.effective_message.reply_text(messages.export_empty_text())
+        return
+    await update.effective_message.reply_document(
+        document=InputFile(
+            io.BytesIO(csv_text.encode("utf-8")), filename="lumina_attendance.csv"
+        ),
+        caption="📊 Attendance export",
+    )
+
+
+# --- syllabus coverage (/syllabus) -------------------------------------------
+
+
+async def syllabus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Syllabus coverage — /syllabus, /syllabus <subject> <covered>/<total>."""
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args:
+        with SessionLocal() as db:
+            rows = list_coverage(db)
+        await update.effective_message.reply_text(messages.syllabus_list_text(rows))
+        return
+    slash_idx = next(
+        (
+            i
+            for i, a in enumerate(args)
+            if "/" in a
+            and a.split("/", 1)[0].isdigit()
+            and a.split("/", 1)[1].isdigit()
+        ),
+        None,
+    )
+    if slash_idx is not None:
+        covered, total = (int(x) for x in args[slash_idx].split("/", 1))
+        subject_arg = " ".join(args[:slash_idx]).strip()
+    elif len(args) >= 3 and args[-2].isdigit() and args[-1].isdigit():
+        covered, total = int(args[-2]), int(args[-1])
+        subject_arg = " ".join(args[:-2]).strip()
+    else:
+        await update.effective_message.reply_text(messages.syllabus_usage_text())
+        return
+    if not subject_arg:
+        await update.effective_message.reply_text(messages.syllabus_usage_text())
+        return
+    with SessionLocal() as db:
+        try:
+            subject, snapshot = set_coverage(db, subject_arg, covered, total)
+        except ValueError as exc:
+            await update.effective_message.reply_text(str(exc))
+            return
+    await update.effective_message.reply_text(
+        messages.syllabus_set_text(subject.name, snapshot)
+    )
+
+
+# --- weekly digest (/digest) --------------------------------------------------
+
+
+async def digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send the deterministic week-in-review on demand."""
+    if not await _authorized(update):
+        return
+    with SessionLocal() as db:
+        digest = build_weekly_digest(db)
+    await update.effective_message.reply_text(messages.weekly_digest_text(digest))

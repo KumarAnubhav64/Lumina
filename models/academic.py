@@ -1,6 +1,6 @@
-from datetime import time, date
+from datetime import date, datetime, time
 from typing import Optional
-from sqlalchemy import String, Integer, Time, Date, ForeignKey, Enum, Boolean, Float, UniqueConstraint
+from sqlalchemy import String, Integer, Time, Date, DateTime, ForeignKey, Enum, Boolean, Float, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 import enum
 from models.base import Base
@@ -32,9 +32,57 @@ class Subject(Base):
     # Relationships
     timetable_slots: Mapped[list["TimetableSlot"]] = relationship(back_populates="subject", cascade="all, delete-orphan")
     attendance_logs: Mapped[list["AttendanceLog"]] = relationship(back_populates="subject", cascade="all, delete-orphan")
+    exams: Mapped[list["Exam"]] = relationship(back_populates="subject", cascade="all, delete-orphan")
+    coverage: Mapped[Optional["SubjectCoverage"]] = relationship(
+        back_populates="subject", cascade="all, delete-orphan", uselist=False
+    )
 
     def __repr__(self):
         return f"<Subject(name='{self.name}', code='{self.code}')>"
+
+
+class Exam(Base):
+    """An upcoming exam for a subject — drives countdowns and the
+    'classes left before the exam' constraint on bunking."""
+
+    __tablename__ = "exams"
+    __table_args__ = (
+        UniqueConstraint("subject_id", "exam_date", "label", name="uq_exam_subject_date_label"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"), nullable=False)
+    exam_date: Mapped[date] = mapped_column(Date, nullable=False)
+    label: Mapped[Optional[str]] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
+
+    subject: Mapped["Subject"] = relationship(back_populates="exams")
+
+    def __repr__(self):
+        return f"<Exam(subject_id={self.subject_id}, date={self.exam_date}, label={self.label!r})>"
+
+
+class SubjectCoverage(Base):
+    """Syllabus progress for one subject — covered/total topics.
+
+    Feeds the explainer so /why can reason about *how much of the syllabus
+    is already done*, not just attendance.
+    """
+
+    __tablename__ = "subject_coverage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_id: Mapped[int] = mapped_column(
+        ForeignKey("subjects.id"), unique=True, nullable=False
+    )
+    total_topics: Mapped[int] = mapped_column(Integer, nullable=False)
+    covered_topics: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
+
+    subject: Mapped["Subject"] = relationship(back_populates="coverage")
+
+    def __repr__(self):
+        return f"<SubjectCoverage(subject_id={self.subject_id}, {self.covered_topics}/{self.total_topics})>"
 
 class TimetableSlot(Base):
     __tablename__ = "timetable_slots"

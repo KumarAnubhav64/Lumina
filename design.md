@@ -129,6 +129,8 @@ The MVP is a slice of the full system, not a separate project.
 ✅ Read-only Q&A (/ask): conversational answers over computed facts, with conversation memory
 ✅ Deployment — Render free blueprint (webhook mode + keep-alive), guide in README; GitHub push done
 ✅ Daily activity goals (/add DSA 4h): deterministic scheduling into free gaps (between-class gaps first, evening overflow), gap nudge suggests the scheduled activity
+✅ Habit negotiation (Slice I, Phase 2 §10): minimum-viable-effort floors (/add DSA 4h min 1h), busy-day scaling to 50%, plans renegotiate automatically on timetable change
+✅ Academic operations (Slice J): exams with countdown + classes-left-before-exam constraint, syllabus coverage (AHEAD/ON_TRACK/BEHIND), calendar ingestion (text + photo via vision), manual /edit of single slots, weekly digest (Sunday, once/week), CSV export
 
 This is intentional.
 
@@ -391,8 +393,10 @@ Slice G — read-only /ask assistant: conversation memory (conversation_messages
 Deployment — bot + API on Render free tier: FastAPI lifespan starts the bot in webhook mode, /healthz keep-alive via UptimeRobot; Neon + Groq stay managed ($0 total)
 
 Slice H — daily activity goals: /add <name> <duration> → deterministic scheduling into free gaps (between-class gaps first, end-of-day overflow), /activities plan, gap nudge suggests the scheduled activity
+Slice I — habit negotiation (Phase 2 §10, deterministic): minimum-viable-effort floors (/add DSA 4h min 1h), busy-day scaling (≥5 classes → 50%), negotiation down to the floor before reporting unscheduled; plans are computed on demand so any timetable change renegotiates
+Slice J — academic operations: exams (/exam add <subject> <date> [label]) with countdown + classes-left-before-exam, syllabus coverage (/syllabus <subject> <covered>/<total>) folded into the risk picture, academic calendar ingestion (text + photo→vision→confirm), manual /edit of single timetable slots (upsert/del/clear), weekly digest (Sunday 19:00, once per week), CSV export (/export + API)
 
-Habit negotiation (later)
+Habit orchestration (later: energy-aware goal selection beyond floors, multi-user)
 
 Skipping steps leads to fake agents.
 
@@ -405,6 +409,8 @@ Commit often
 Prefer clarity over cleverness
 
 Never let AI logic hide system behavior
+
+Read docs/tradeoffs.md before changing anything: it documents every constraint the current code optimizes for (free tier, token budgets, nudge discipline, exact math, deterministic-first). A change that violates one of those invariants is a regression even if it "works".
 
 This is a thinking system, not a demo.
 

@@ -7,7 +7,7 @@ from app.config import settings
 from logic.scan import parse_timetable_json
 from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject, TimetableSlot
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
-from services.scan_service import _prepare_image, _strip_think_blocks
+from services.vision import prepare_image, strip_think_blocks
 
 VALID_JSON = """{"slots": [
     {"day": "MONDAY", "subject": "DBMS", "code": "DBMS301", "start": "09:00", "end": "10:00", "room": "R-101"},
@@ -90,7 +90,7 @@ class TestExtractTimetable:
         assert image_url.startswith("data:image/png;base64,")
 
     def test_non_image_bytes_pass_through_unchanged(self):
-        payload, mime = _prepare_image(b"this is not an image", "image/jpeg")
+        payload, mime = prepare_image(b"this is not an image", "image/jpeg")
         assert payload == b"this is not an image"
         assert mime == "image/jpeg"
 
@@ -105,16 +105,16 @@ class TestExtractTimetable:
         exif[274] = 6
         buf = io.BytesIO()
         img.save(buf, format="JPEG", exif=exif.tobytes())
-        payload, _ = _prepare_image(buf.getvalue(), "image/jpeg")
+        payload, _ = prepare_image(buf.getvalue(), "image/jpeg")
         with Image.open(io.BytesIO(payload)) as reopened:
             assert reopened.size == (600, 300)  # transposed before downscale
 
     def test_strips_closed_and_unclosed_think_blocks(self):
         closed = "<think>Let me inspect the table...</think>{\"slots\": []}"
-        assert _strip_think_blocks(closed) == "{\"slots\": []}"
+        assert strip_think_blocks(closed) == "{\"slots\": []}"
         # The pathology seen live: an unclosed block that ate the budget.
-        assert _strip_think_blocks("<think>still thinking about it") == ""
-        assert _strip_think_blocks("plain json here") == "plain json here"
+        assert strip_think_blocks("<think>still thinking about it") == ""
+        assert strip_think_blocks("plain json here") == "plain json here"
 
     def test_parses_think_wrapped_json(self):
         client = FakeGroqClient(text=f"<think>reasoning</think>{VALID_JSON}")
@@ -130,7 +130,7 @@ class TestExtractTimetable:
         img = Image.effect_noise((2000, 1000), 100).convert("RGB")
         buf = io.BytesIO()
         img.save(buf, format="PNG")
-        payload, mime = _prepare_image(buf.getvalue(), "image/png")
+        payload, mime = prepare_image(buf.getvalue(), "image/png")
         assert mime == "image/jpeg"
         assert len(payload) < len(buf.getvalue())
         with Image.open(io.BytesIO(payload)) as reopened:

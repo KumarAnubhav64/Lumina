@@ -194,6 +194,44 @@ class TestGapNudges:
         assert nudges[0].suggestion in triggers.SUGGESTED_GOALS
 
 
+class TestWeeklyDigest:
+    def test_fires_sunday_evening(self, db):
+        digests = triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 2))  # Sunday
+        assert len(digests) == 1
+
+    def test_no_fire_on_other_days(self, db):
+        assert triggers.due_weekly_digest(db, datetime(2026, 8, 10, 19, 2)) == []  # Monday
+        assert triggers.due_weekly_digest(db, datetime(2026, 8, 8, 19, 2)) == []  # Saturday
+
+    def test_no_fire_outside_window(self, db):
+        assert triggers.due_weekly_digest(db, datetime(2026, 8, 9, 18, 0)) == []
+        assert triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 10)) == []
+
+    def test_once_per_sunday(self, db):
+        digests = triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 2))
+        triggers.mark_digest_sent(db, digests[0])
+        assert triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 2)) == []
+
+    def test_gated_by_silent_mode(self, db):
+        set_silent_mode(db, True)
+        assert triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 2)) == []
+
+    def test_not_blocked_by_daily_proactive_budget(self, db):
+        # A full proactive budget on Sunday must not suppress the weekly recap.
+        from models.bot import InteractionLog
+
+        for i in range(5):
+            db.add(
+                InteractionLog(
+                    event_type=triggers.EVENT_GAP_NUDGE,
+                    key=f"budget-{i}",
+                    created_at=datetime(2026, 8, 9, 10, 0),
+                )
+            )
+        db.commit()
+        assert len(triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 2))) == 1
+
+
 class TestRiskAlert:
     def _seed_critical(self, db):
         subject = add_subject(db)

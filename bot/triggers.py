@@ -32,6 +32,7 @@ from services.timetable_service import entries_for_date, slots_for_entries, week
 PROACTIVE_DAILY_BUDGET = 2
 NO_NUDGE_AFTER = dtime(21, 0)
 RISK_ALERT_WINDOW = (dtime(8, 0), dtime(9, 0))
+WEEKLY_DIGEST_WINDOW = (dtime(19, 0), dtime(19, 5))  # Sunday evening
 GAP_MIN_MINUTES = 30
 PROMPT_WINDOW_MINUTES = 10
 SUGGESTED_GOALS = ["DSA practice", "Japanese", "revision"]
@@ -39,6 +40,7 @@ SUGGESTED_GOALS = ["DSA practice", "Japanese", "revision"]
 EVENT_ATTENDANCE_PROMPT = "attendance_prompt"
 EVENT_GAP_NUDGE = "gap_nudge"
 EVENT_RISK_ALERT = "risk_alert"
+EVENT_WEEKLY_DIGEST = "weekly_digest"
 
 PROACTIVE_EVENT_TYPES = (EVENT_GAP_NUDGE, EVENT_RISK_ALERT)
 
@@ -66,6 +68,11 @@ class GapNudge:
 
 @dataclass(frozen=True)
 class RiskAlert:
+    day: date
+
+
+@dataclass(frozen=True)
+class WeeklyDigestTrigger:
     day: date
 
 
@@ -101,6 +108,10 @@ def mark_nudge_sent(db: Session, nudge: GapNudge) -> None:
 
 def mark_alert_sent(db: Session, alert: RiskAlert) -> None:
     _mark_event(db, EVENT_RISK_ALERT, alert.day.isoformat())
+
+
+def mark_digest_sent(db: Session, trigger: WeeklyDigestTrigger) -> None:
+    _mark_event(db, EVENT_WEEKLY_DIGEST, trigger.day.isoformat())
 
 
 # --- settings --------------------------------------------------------------
@@ -240,3 +251,22 @@ def due_risk_alert(db: Session, now: datetime) -> list[RiskAlert]:
     if _has_event(db, EVENT_RISK_ALERT, today.isoformat()):
         return []
     return [RiskAlert(day=today)]
+
+
+def due_weekly_digest(db: Session, now: datetime) -> list[WeeklyDigestTrigger]:
+    """Sunday-evening week-in-review, once per week.
+
+    Gated by silent mode and the window, but NOT by the daily proactive
+    budget — a weekly recap is a different cadence, and missing it because
+    two nudges already fired today would be wrong.
+    """
+    today = now.date()
+    if today.isoweekday() != 7:  # Sunday
+        return []
+    if not WEEKLY_DIGEST_WINDOW[0] <= now.time() <= WEEKLY_DIGEST_WINDOW[1]:
+        return []
+    if not _discipline_allows(db, now):
+        return []
+    if _has_event(db, EVENT_WEEKLY_DIGEST, today.isoformat()):
+        return []
+    return [WeeklyDigestTrigger(day=today)]

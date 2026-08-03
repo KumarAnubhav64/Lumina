@@ -27,10 +27,13 @@ from bot.triggers import (
     due_attendance_prompts,
     due_gap_nudges,
     due_risk_alert,
+    due_weekly_digest,
     mark_alert_sent,
+    mark_digest_sent,
     mark_nudge_sent,
     mark_prompt_sent,
 )
+from services.digest_service import build_weekly_digest
 from logic.attendance import RiskTier
 from logic.gaps import Gap
 from services.attendance_service import risk_report
@@ -49,6 +52,7 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
         prompts = due_attendance_prompts(db, now)
         nudges = due_gap_nudges(db, now)
         alerts = due_risk_alert(db, now)
+        digests = due_weekly_digest(db, now)
 
         for chat_id in settings.ALLOWED_CHAT_IDS:
             for prompt in prompts:
@@ -86,6 +90,11 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
                 mark_alert_sent(db, alert)
 
+            for digest in digests:
+                digest_text = messages.weekly_digest_text(build_weekly_digest(db, digest.day))
+                await context.bot.send_message(chat_id=chat_id, text=digest_text)
+                mark_digest_sent(db, digest)
+
 
 def build_app() -> Application:
     application = (
@@ -102,6 +111,12 @@ def build_app() -> Application:
     application.add_handler(CommandHandler("add", handlers.add_activity))
     application.add_handler(CommandHandler("activities", handlers.activities))
     application.add_handler(CommandHandler("remove", handlers.remove_activity))
+    application.add_handler(CommandHandler("edit", handlers.edit))
+    application.add_handler(CommandHandler("exam", handlers.exam))
+    application.add_handler(CommandHandler("calendar", handlers.calendar))
+    application.add_handler(CommandHandler("export", handlers.export))
+    application.add_handler(CommandHandler("syllabus", handlers.syllabus))
+    application.add_handler(CommandHandler("digest", handlers.digest))
     application.add_handler(MessageHandler(filters.PHOTO, handlers.handle_photo))
     application.add_handler(CallbackQueryHandler(handlers.handle_callback))
     application.add_error_handler(error_handler)

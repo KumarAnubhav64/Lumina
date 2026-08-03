@@ -1,13 +1,15 @@
 from datetime import date, time
 
-from logic.attendance import RiskTier
+from logic.attendance import AttendanceSnapshot, RiskTier
+from logic.calendar_scan import ParsedCalendarEvent
+from logic.coverage import CoverageSnapshot
 from logic.gaps import Gap
 from logic.scan import parse_timetable_json
+from models.academic import DayOfWeek, Subject, TimetableSlot
 from services.attendance_service import SubjectRisk
+from services.exam_service import ExamCountdown
 from services.scan_service import ScanPreview, ScanResult
 from bot import messages
-
-from logic.attendance import AttendanceSnapshot
 
 
 def snap(percentage, tier, present, total, bunk=0, recover=0, cliff=0):
@@ -188,6 +190,102 @@ class TestActivityMessages:
         assert "/add DSA 4h" in messages.activity_usage_text()
 
 
+class TestEditMessages:
+    def test_timetable_text_empty(self):
+        assert "No timetable slots yet" in messages.timetable_text([])
+
+    def test_timetable_text_groups_by_day(self):
+        dbms = Subject(name="DBMS", code="CS-3001")
+        dsa = Subject(name="DSA", code="CS-3007")
+        slots = [
+            TimetableSlot(
+                subject=dbms, day_of_week=DayOfWeek.MONDAY,
+                start_time=time(9, 0), end_time=time(9, 55), room_number="R-101", is_lab=False,
+            ),
+            TimetableSlot(
+                subject=dsa, day_of_week=DayOfWeek.MONDAY,
+                start_time=time(10, 0), end_time=time(10, 55), room_number=None, is_lab=False,
+            ),
+            TimetableSlot(
+                subject=dbms, day_of_week=DayOfWeek.TUESDAY,
+                start_time=time(9, 0), end_time=time(10, 55), room_number=None, is_lab=True,
+            ),
+        ]
+        text = messages.timetable_text(slots)
+        assert "Monday" in text and "Tuesday" in text
+        assert "09:00-09:55 DBMS @ R-101" in text
+        assert "10:00-10:55 DSA" in text
+        assert "DBMS 🧪" in text  # lab marker
+
+    def test_edit_ok_text(self):
+        text = messages.edit_ok_text(DayOfWeek.MONDAY, time(9, 0), time(9, 55), "DBMS", "R-101")
+        assert "Monday: 09:00-09:55 DBMS @ R-101 set" in text
+
+
+class TestExamMessages:
+    def test_list_with_countdown(self):
+        exams = [ExamCountdown("DBMS", "CS-3001", date(2026, 8, 10), "Endsem", 7, 3)]
+        text = messages.exam_list_text(exams)
+        assert "DBMS (Endsem)" in text
+        assert "in 7d" in text and "3 classes left" in text
+
+    def test_list_empty(self):
+        assert "No exams" in messages.exam_list_text([])
+
+    def test_exam_line_past(self):
+        text = messages._exam_line(ExamCountdown("DBMS", "CS", date(2026, 8, 1), None, -2, 0))
+        assert "passed (2d ago)" in text
+
+
+class TestCalendarMessages:
+    def test_scan_preview_and_markup(self):
+        events = (ParsedCalendarEvent(date(2026, 8, 15), "Independence Day", "HOLIDAY"),)
+        text = messages.calendar_scan_preview_text(events)
+        assert "Independence Day" in text and "Add them?" in text
+        markup = messages.calendar_scan_preview_markup()
+        data = [b.callback_data for row in markup.inline_keyboard for b in row]
+        assert data == ["calscan:apply", "calscan:retry", "calscan:cancel"]
+
+    def test_list_text(self):
+        from models.calendar import CalendarEvent
+
+        events = [CalendarEvent(event_date=date(2026, 8, 15), title="Independence Day", kind="HOLIDAY")]
+        text = messages.calendar_list_text(events)
+        assert "Independence Day" in text
+
+    def test_applied_text_reports_skipped(self):
+        assert "Added 2 events" in messages.calendar_scan_applied_text(2, 0)
+        assert "1 duplicates skipped" in messages.calendar_scan_applied_text(1, 1)
+
+
+class TestSyllabusMessages:
+    def test_set_text(self):
+        snap = CoverageSnapshot(18, 25, 72.0, "ON_TRACK")
+        text = messages.syllabus_set_text("DBMS", snap)
+        assert "DBMS syllabus: 18/25 (72%) — ON_TRACK" in text
+
+    def test_list_text(self):
+        dbms = Subject(name="DBMS", code="CS-3001")
+        snap = CoverageSnapshot(20, 25, 80.0, "AHEAD")
+        text = messages.syllabus_list_text([(dbms, snap)])
+        assert "DBMS: 20/25 (80%) — AHEAD" in text
+
+
+class TestPlanScaledText:
+    def test_scaled_note(self):
+        from logic.scheduling import ActivityPlan
+
+        plan = ActivityPlan(sessions=(), unscheduled=(), scaled=(("DSA", 240, 60),))
+        text = messages.activity_plan_text(plan)
+        assert "DSA: goal 4h, fit 1h — scaled down" in text
+
+    def test_empty_when_only_scaled_is_empty(self):
+        from logic.scheduling import ActivityPlan
+
+        text = messages.activity_plan_text(ActivityPlan(sessions=(), unscheduled=()))
+        assert "Nothing scheduled" in text
+
+
 class TestDayStatusText:
     def test_free_gap(self):
         from services.timetable_service import TimetableEntry
@@ -204,3 +302,13 @@ class TestDayStatusText:
     def test_no_classes(self):
         text = messages.day_status_text([], [], time(10, 0), None, None, None)
         assert "No classes today." in text
+
+    def test_includes_exams_section(self):
+        exams = [ExamCountdown("DBMS", "CS-3001", date(2026, 8, 10), None, 7, 3)]
+        text = messages.day_status_text([], [], time(10, 0), None, None, None, exams=exams)
+        assert "Exams:" in text
+        assert "DBMS: in 7d" in text and "3 classes left" in text
+
+    def test_no_exams_section_when_none(self):
+        text = messages.day_status_text([], [], time(10, 0), None, None, None)
+        assert "Exams:" not in text

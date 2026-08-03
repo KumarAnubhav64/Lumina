@@ -10,10 +10,16 @@ from datetime import date, time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from logic.attendance import RiskTier
+from logic.calendar_scan import ParsedCalendarEvent
+from logic.coverage import CoverageSnapshot
 from logic.gaps import Gap
 from logic.scan import ParsedTimetable
 from logic.scheduling import ActivityPlan, format_minutes
+from models.academic import DayOfWeek, TimetableSlot
+from models.calendar import CalendarEvent
 from services.attendance_service import SubjectRisk
+from services.digest_service import WeeklyDigest
+from services.exam_service import ExamCountdown
 from services.scan_service import ScanPreview, ScanResult
 from services.timetable_service import TimetableEntry
 
@@ -27,12 +33,19 @@ WELCOME_TEXT = (
     "👋 Welcome to Lumina — your agentic academic OS.\n\n"
     "Commands:\n"
     "/report — attendance risk report\n"
-    "/status — today's classes, gaps, and right-now status\n"
+    "/status — today's classes, gaps, exams, and right-now status\n"
+    "/edit — fix a single timetable slot without re-scanning\n"
     "/silent on|off — pause or resume proactive nudges\n"
     "/scan — import your weekly timetable from a photo\n"
+    "/calendar — academic calendar (add / list / scan a photo)\n"
+    "/exam — exam countdowns (/exam add DBMS 2026-11-10 Endsem)\n"
+    "/syllabus — syllabus coverage (/syllabus DBMS 18/25)\n"
     "/ask <question> — read-only Q&A from your computed facts\n"
-    "/add <name> <duration> — daily goals (e.g. /add DSA 4h, /add Japanese 30min)\n"
-    "/activities — today's plan\n\n"
+    "/add <name> <duration> [min <duration>] — daily goals\n"
+    "  (e.g. /add DSA 4h, /add Japanese 30min, /add DSA 4h min 1h)\n"
+    "/activities — today's plan\n"
+    "/export — attendance history as CSV\n"
+    "/digest — weekly digest\n\n"
     "I'll nudge you after classes to log attendance (one tap), suggest "
     "what to do in free gaps, and warn you before attendance risk becomes a problem."
 )
@@ -166,16 +179,18 @@ def scan_cancelled_text() -> str:
 
 def activity_usage_text() -> str:
     return (
-        "Usage: /add <name> <duration>\n"
-        "  /add DSA 4h\n  /add Japanese 30min\n  /add Revision 90\n\n"
+        "Usage: /add <name> <duration> [min <duration>]\n"
+        "  /add DSA 4h\n  /add Japanese 30min\n  /add Revision 90\n"
+        "  /add DSA 4h min 1h   ← minimum viable effort (negotiation)\n\n"
         "/activities — today's plan\n"
         "/remove <name> — delete a goal"
     )
 
 
-def activity_added_text(name: str, minutes: int) -> str:
+def activity_added_text(name: str, minutes: int, min_minutes: int | None = None) -> str:
+    floor = f" (viable floor {format_minutes(min_minutes)})" if min_minutes else ""
     return (
-        f"✅ Added: {name} — {format_minutes(minutes)} every day.\n"
+        f"✅ Added: {name} — {format_minutes(minutes)} every day{floor}.\n"
         "I'll schedule it into your free gaps (and suggest it when one starts)."
     )
 
@@ -195,12 +210,16 @@ def activity_list_text(activities) -> str:
 
 def activity_plan_text(plan: ActivityPlan) -> str:
     lines = ["🎯 Today's plan:"]
-    if not plan.sessions and not plan.unscheduled:
+    if not plan.sessions and not plan.unscheduled and not plan.scaled:
         lines.append("  Nothing scheduled — no free time, or no goals set.")
     for s in plan.sessions:
         lines.append(
             f"  {s.start.strftime('%H:%M')}-{s.end.strftime('%H:%M')} "
             f"{s.activity} ({format_minutes(s.minutes)})"
+        )
+    for name, wanted, got in plan.scaled:
+        lines.append(
+            f"  📉 {name}: goal {format_minutes(wanted)}, fit {format_minutes(got)} — scaled down."
         )
     for name, missing in plan.unscheduled:
         lines.append(f"  ⚠️ {name}: {format_minutes(missing)} didn't fit today.")
@@ -242,6 +261,20 @@ def report_text(subjects: list[SubjectRisk]) -> str:
     return "\n".join(lines)
 
 
+def _exam_line(exam: ExamCountdown) -> str:
+    if exam.days_until < 0:
+        timing = f"passed ({-exam.days_until}d ago)"
+    elif exam.days_until == 0:
+        timing = "today"
+    else:
+        timing = f"in {exam.days_until}d"
+    label = f" ({exam.label})" if exam.label else ""
+    return (
+        f"  📝 {exam.subject_name}{label}: {timing} — "
+        f"{exam.classes_remaining} classes left"
+    )
+
+
 def day_status_text(
     entries: list[TimetableEntry],
     gaps: list[Gap],
@@ -250,6 +283,7 @@ def day_status_text(
     current_gap: Gap | None,
     upcoming: TimetableEntry | None,
     plan: ActivityPlan | None = None,
+    exams: list[ExamCountdown] | None = None,
 ) -> str:
     lines = [f"🗓 {now.strftime('%A')} · now {now.strftime('%H:%M')}"]
     if not entries:
@@ -280,7 +314,269 @@ def day_status_text(
         lines.append("  No classes left today.")
     else:
         lines.append("  No classes today.")
-    if plan is not None and (plan.sessions or plan.unscheduled):
+    if exams:
+        lines.append("")
+        lines.append("Exams:")
+        for exam in exams:
+            lines.append(_exam_line(exam))
+    if plan is not None and (plan.sessions or plan.unscheduled or plan.scaled):
         lines.append("")
         lines.append(activity_plan_text(plan))
     return "\n".join(lines)
+
+
+# --- manual timetable editing (/edit) -------------------------------------
+
+
+def timetable_text(slots: list[TimetableSlot]) -> str:
+    """The full weekly timetable, grouped by day."""
+    if not slots:
+        return "📅 No timetable slots yet. Use /scan to import from a photo, or /edit to add one."
+    lines = ["📅 Timetable:"]
+    current_day: DayOfWeek | None = None
+    for slot in slots:
+        if slot.day_of_week is not current_day:
+            current_day = slot.day_of_week
+            lines.append(current_day.value.title())
+        room = f" @ {slot.room_number}" if slot.room_number else ""
+        lab = " 🧪" if slot.is_lab else ""
+        lines.append(
+            f"  {slot.start_time.strftime('%H:%M')}-{slot.end_time.strftime('%H:%M')} "
+            f"{slot.subject.name}{lab}{room}"
+        )
+    return "\n".join(lines)
+
+
+def edit_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/edit — list the current timetable\n"
+        "/edit <day> <HH:MM-HH:MM> <subject> [room] — set/replace a slot\n"
+        "  e.g. /edit mon 09:00-09:55 DBMS R-101\n"
+        "/edit del <day> <HH:MM> — delete a slot\n"
+        "/edit clear — delete the whole timetable\n"
+        "Days: mon tue wed thu fri sat sun"
+    )
+
+
+def edit_ok_text(day: DayOfWeek, start: time, end: time, subject: str, room: str | None) -> str:
+    room_txt = f" @ {room}" if room else ""
+    return (
+        f"✅ {day.value.title()}: {start.strftime('%H:%M')}-{end.strftime('%H:%M')} "
+        f"{subject}{room_txt} set."
+    )
+
+
+def edit_deleted_text(day: DayOfWeek, start: time) -> str:
+    return f"🗑 Removed the {day.value.title()} {start.strftime('%H:%M')} slot."
+
+
+def edit_not_found_text(day: DayOfWeek, start: time) -> str:
+    return f"No slot at {day.value.title()} {start.strftime('%H:%M')} — nothing removed."
+
+
+def edit_cleared_text(count: int) -> str:
+    return f"🗑 Cleared the timetable ({count} slots removed)."
+
+
+# --- exams (/exam) ---------------------------------------------------------
+
+
+def exam_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/exam — list exams with countdowns\n"
+        "/exam add <subject> <YYYY-MM-DD> [label] — add an exam\n"
+        "  e.g. /exam add DBMS 2026-11-10 Endsem\n"
+        "/exam del <subject> [label] — remove an exam"
+    )
+
+
+def exam_added_text(subject: str, exam_date: date, label: str | None) -> str:
+    label_txt = f" ({label})" if label else ""
+    return f"✅ Added {subject}{label_txt} on {exam_date.strftime('%b %d, %Y')}."
+
+
+def exam_removed_text(subject: str) -> str:
+    return f"🗑 Removed exams for {subject}."
+
+
+def exam_list_text(exams: list[ExamCountdown]) -> str:
+    if not exams:
+        return (
+            "No exams on the list. Add one with "
+            "/exam add <subject> <YYYY-MM-DD> [label]."
+        )
+    lines = ["📝 Exams:"]
+    for exam in exams:
+        lines.append(_exam_line(exam))
+    return "\n".join(lines)
+
+
+# --- academic calendar (/calendar) ------------------------------------------
+
+
+def calendar_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/calendar — upcoming events\n"
+        "/calendar add <YYYY-MM-DD> <title> — add an event\n"
+        "  e.g. /calendar add 2026-08-15 Independence Day\n"
+        "/calendar del <YYYY-MM-DD> [title] — remove an event\n"
+        "/calendar scan — import a photo of your academic calendar"
+    )
+
+
+_CALENDAR_ICON = {"HOLIDAY": "🎉", "EXAM": "📝", "OTHER": "📌"}
+
+
+def calendar_added_text(event: CalendarEvent) -> str:
+    icon = _CALENDAR_ICON.get(event.kind, "📌")
+    return f"✅ {icon} {event.title} on {event.event_date.strftime('%b %d, %Y')} ({event.kind})."
+
+
+def calendar_removed_text(event_date: date, title: str | None) -> str:
+    if title:
+        return f"🗑 Removed '{title}' on {event_date.isoformat()}."
+    return f"🗑 Removed the event on {event_date.isoformat()}."
+
+
+def calendar_not_found_text(event_date: date, title: str | None) -> str:
+    if title:
+        return f"No event '{title}' on {event_date.isoformat()}."
+    return f"No event on {event_date.isoformat()}."
+
+
+def calendar_list_text(events: list[CalendarEvent]) -> str:
+    if not events:
+        return "No upcoming events. Add one with /calendar add <YYYY-MM-DD> <title>."
+    lines = ["📅 Academic calendar:"]
+    for event in events:
+        icon = _CALENDAR_ICON.get(event.kind, "📌")
+        lines.append(f"  {icon} {event.event_date.strftime('%b %d')} — {event.title}")
+    return "\n".join(lines)
+
+
+def calendar_scan_instructions_text() -> str:
+    return (
+        "📷 Send me a photo of your academic calendar (holidays, exam dates, "
+        "special days) — I'll read it with a vision model and let you confirm "
+        "before anything is added. Send the photo now."
+    )
+
+
+def calendar_scan_preview_text(events: tuple[ParsedCalendarEvent, ...]) -> str:
+    lines = ["📋 I read these events from your photo:"]
+    for event in events:
+        icon = _CALENDAR_ICON.get(event.kind, "📌")
+        lines.append(
+            f"  {icon} {event.event_date.strftime('%b %d, %Y')} — {event.title} ({event.kind})"
+        )
+    lines.append("")
+    lines.append("Add them?")
+    return "\n".join(lines)
+
+
+def calendar_scan_preview_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("✅ Add all", callback_data="calscan:apply")],
+            [
+                InlineKeyboardButton("↩ Retry (new photo)", callback_data="calscan:retry"),
+                InlineKeyboardButton("❌ Cancel", callback_data="calscan:cancel"),
+            ],
+        ]
+    )
+
+
+def calendar_scan_applied_text(added: int, skipped: int) -> str:
+    skipped_txt = f" · {skipped} duplicates skipped" if skipped else ""
+    return f"✅ Added {added} events to your calendar.{skipped_txt}"
+
+
+# --- syllabus coverage (/syllabus) ------------------------------------------
+
+
+def syllabus_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/syllabus — coverage for all subjects\n"
+        "/syllabus <subject> <covered>/<total> — set progress\n"
+        "  e.g. /syllabus DBMS 18/25"
+    )
+
+
+def syllabus_set_text(name: str, snapshot: CoverageSnapshot) -> str:
+    return (
+        f"✅ {name} syllabus: {snapshot.covered}/{snapshot.total} "
+        f"({snapshot.percentage:.0f}%) — {snapshot.status}."
+    )
+
+
+def syllabus_list_text(rows: list[tuple]) -> str:
+    if not rows:
+        return "No syllabus coverage set. Use /syllabus <subject> <covered>/<total>."
+    lines = ["📚 Syllabus coverage:"]
+    for subject, snapshot in rows:
+        lines.append(
+            f"  {subject.name}: {snapshot.covered}/{snapshot.total} "
+            f"({snapshot.percentage:.0f}%) — {snapshot.status}"
+        )
+    return "\n".join(lines)
+
+
+# --- weekly digest (/digest) ------------------------------------------------
+
+
+def weekly_digest_text(digest: WeeklyDigest) -> str:
+    lines = [
+        f"📊 Weekly digest — {digest.week_start.strftime('%b %d')} – "
+        f"{digest.week_end.strftime('%b %d')}",
+        "",
+        "This week:",
+    ]
+    any_scheduled = any(s.scheduled > 0 for s in digest.subjects)
+    if not any_scheduled:
+        lines.append("  No classes scheduled.")
+    for s in digest.subjects:
+        if not s.scheduled:
+            continue
+        if s.present or s.absent:
+            pct = s.present / (s.present + s.absent) * 100
+            lines.append(
+                f"  {s.name}: {s.scheduled} classes · {s.present} present / "
+                f"{s.absent} absent ({pct:.0f}%)"
+            )
+        else:
+            lines.append(f"  {s.name}: {s.scheduled} classes · not logged")
+    at_risk = [r for r in digest.risk if r.snapshot.tier in (RiskTier.WARNING, RiskTier.CRITICAL)]
+    if at_risk:
+        lines.append("")
+        lines.append("Risk:")
+        for r in at_risk:
+            lines.append(f"  {TIER_ICON[r.snapshot.tier]} {r.name}: {r.snapshot.percentage:.1f}%")
+    lines.append("")
+    lines.append("Next week:")
+    if digest.next_week_total:
+        busy = (
+            f" · busiest {digest.next_week_busiest[0]} ({digest.next_week_busiest[1]})"
+            if digest.next_week_busiest
+            else ""
+        )
+        lines.append(f"  {digest.next_week_total} classes{busy}")
+    else:
+        lines.append("  No classes scheduled.")
+    if digest.upcoming_events:
+        lines.append("")
+        lines.append("Upcoming:")
+        for event in digest.upcoming_events[:5]:
+            icon = _CALENDAR_ICON.get(event.kind, "📌")
+            lines.append(f"  {icon} {event.event_date.strftime('%b %d')} — {event.title}")
+    return "\n".join(lines)
+
+
+# --- export -----------------------------------------------------------------
+
+
+def export_empty_text() -> str:
+    return "No attendance logged yet — nothing to export."

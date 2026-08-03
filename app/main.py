@@ -1,9 +1,9 @@
 import base64
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, time
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from agents.assistant import answer_question
@@ -12,11 +12,18 @@ from app.config import settings
 from app.db import SessionLocal
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_gap, find_gaps, next_class
-from models.academic import Subject
+from models.academic import DayOfWeek, Subject
 from services.activity_service import add_activity, list_activities, plan_for_day, remove_activity
 from services.assistant_service import build_world_state
 from services.attendance_service import counts_for_subject, find_subject, risk_report
+from services.calendar_service import add_event as add_calendar_event
+from services.calendar_service import list_events, remove_event
+from services.coverage_service import list_coverage, set_coverage
+from services.digest_service import build_weekly_digest
+from services.exam_service import add_exam, list_exams, remove_exam
+from services.export_service import attendance_csv_text
 from services.scan_service import ScanError, extract_timetable, match_subjects
+from services.timetable_edit_service import delete_slot, list_slots, upsert_slot
 from services.timetable_service import entries_for_date, slots_for_entries
 
 _bot_app = None  # PTB Application started by the lifespan when webhook mode is on
@@ -128,6 +135,33 @@ class ActivityRequest(BaseModel):
     minutes_per_day: int
 
 
+class ExamRequest(BaseModel):
+    subject: str
+    date: date
+    label: str | None = None
+
+
+class CalendarEventRequest(BaseModel):
+    date: date
+    title: str
+    kind: str = "AUTO"
+
+
+class SyllabusRequest(BaseModel):
+    subject: str
+    covered: int
+    total: int
+
+
+class SlotRequest(BaseModel):
+    day: str
+    start: str
+    end: str
+    subject: str
+    room: str | None = None
+    is_lab: bool = False
+
+
 @app.post("/api/timetable/scan")
 def timetable_scan(request: ScanRequest):
     """Preview a timetable photo scan (Slice F) — vision extraction, no write.
@@ -235,6 +269,198 @@ def activities_plan(date_str: str | None = None):
             for s in plan.sessions
         ],
         "unscheduled": [{"activity": n, "minutes": m} for n, m in plan.unscheduled],
+    }
+
+
+@app.get("/api/attendance/export")
+def attendance_export():
+    """Full attendance history as a CSV file."""
+    with SessionLocal() as db:
+        csv_text = attendance_csv_text(db)
+    return Response(
+        content=csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="lumina_attendance.csv"'},
+    )
+
+
+@app.get("/api/exams")
+def exams_list():
+    """Exams with deterministic countdowns (days + classes left)."""
+    with SessionLocal() as db:
+        exams = list_exams(db)
+    return {"exams": [asdict(e) for e in exams]}
+
+
+@app.post("/api/exams")
+def exams_create(request: ExamRequest):
+    """Add an exam: {"subject": "DBMS", "date": "2026-11-10", "label": "Endsem"}."""
+    with SessionLocal() as db:
+        try:
+            exam = add_exam(db, request.subject, request.date, request.label)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    return {"subject": exam.subject.name, "exam_date": exam.exam_date.isoformat(), "label": exam.label}
+
+
+@app.delete("/api/exams/{subject}")
+def exams_delete(subject: str):
+    """Remove an exam by subject (first match)."""
+    with SessionLocal() as db:
+        removed = remove_exam(db, subject)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"No exam found for '{subject}'")
+    return {"deleted": subject}
+
+
+@app.get("/api/calendar/events")
+def calendar_events_list(include_past: bool = False, limit: int = 30):
+    """Academic calendar events (upcoming by default)."""
+    with SessionLocal() as db:
+        events = list_events(db, include_past=include_past, limit=limit)
+    return {
+        "events": [
+            {"date": e.event_date.isoformat(), "title": e.title, "kind": e.kind}
+            for e in events
+        ]
+    }
+
+
+@app.post("/api/calendar/events")
+def calendar_events_create(request: CalendarEventRequest):
+    """Add an event: {"date": "2026-08-15", "title": "Independence Day"}."""
+    with SessionLocal() as db:
+        try:
+            event = add_calendar_event(db, request.date, request.title, request.kind)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    return {"date": event.event_date.isoformat(), "title": event.title, "kind": event.kind}
+
+
+@app.delete("/api/calendar/events")
+def calendar_events_delete(event_date: date, title: str | None = None):
+    """Remove an event by date (optionally matching a title)."""
+    with SessionLocal() as db:
+        removed = remove_event(db, event_date, title)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"No event on {event_date.isoformat()}.")
+    return {"deleted": event_date.isoformat()}
+
+
+@app.get("/api/syllabus")
+def syllabus_list():
+    """Syllabus coverage for all subjects."""
+    with SessionLocal() as db:
+        rows = list_coverage(db)
+    return {
+        "subjects": [
+            {
+                "code": subject.code,
+                "name": subject.name,
+                "covered": snap.covered,
+                "total": snap.total,
+                "percentage": snap.percentage,
+                "status": snap.status,
+            }
+            for subject, snap in rows
+        ]
+    }
+
+
+@app.post("/api/syllabus")
+def syllabus_set(request: SyllabusRequest):
+    """Set coverage: {"subject": "DBMS", "covered": 18, "total": 25}."""
+    with SessionLocal() as db:
+        try:
+            subject, snapshot = set_coverage(db, request.subject, request.covered, request.total)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "name": subject.name,
+        "covered": snapshot.covered,
+        "total": snapshot.total,
+        "percentage": snapshot.percentage,
+        "status": snapshot.status,
+    }
+
+
+@app.get("/api/timetable/slots")
+def timetable_slots_list():
+    """The full weekly timetable (manual /edit view)."""
+    with SessionLocal() as db:
+        slots = list_slots(db)
+    return {
+        "slots": [
+            {
+                "day": s.day_of_week.value,
+                "start": s.start_time.isoformat(),
+                "end": s.end_time.isoformat(),
+                "subject": s.subject.name,
+                "code": s.subject.code,
+                "room": s.room_number,
+                "is_lab": s.is_lab,
+            }
+            for s in slots
+        ]
+    }
+
+
+@app.post("/api/timetable/slots")
+def timetable_slots_create(request: SlotRequest):
+    """Upsert a slot: {"day": "MONDAY", "start": "09:00", "end": "09:55",
+    "subject": "DBMS", "room": "R-101"} — replaces the slot at (day, start)."""
+    try:
+        day = DayOfWeek[request.day.strip().upper()]
+        start = time.fromisoformat(request.start)
+        end = time.fromisoformat(request.end)
+    except (KeyError, ValueError):
+        raise HTTPException(status_code=400, detail="day must be MONDAY..SUNDAY; start/end as HH:MM")
+    with SessionLocal() as db:
+        try:
+            slot = upsert_slot(
+                db, day, start, end, request.subject, room=request.room, is_lab=request.is_lab
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "day": day.value,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "subject": slot.subject.name,
+    }
+
+
+@app.delete("/api/timetable/slots")
+def timetable_slots_delete(day: str, start: str):
+    """Delete the slot at (day, start): e.g. ?day=MONDAY&start=09:00."""
+    try:
+        parsed_day = DayOfWeek[day.strip().upper()]
+        parsed_start = time.fromisoformat(start)
+    except (KeyError, ValueError):
+        raise HTTPException(status_code=400, detail="day must be MONDAY..SUNDAY; start as HH:MM")
+    with SessionLocal() as db:
+        removed = delete_slot(db, parsed_day, parsed_start)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"No slot at {day} {start}.")
+    return {"deleted": f"{day} {start}"}
+
+
+@app.get("/api/digest/weekly")
+def weekly_digest():
+    """The deterministic week-in-review (what the Sunday digest sends)."""
+    with SessionLocal() as db:
+        digest = build_weekly_digest(db)
+    return {
+        "week_start": digest.week_start.isoformat(),
+        "week_end": digest.week_end.isoformat(),
+        "subjects": [asdict(s) for s in digest.subjects],
+        "risk": [asdict(s) for s in digest.risk],
+        "next_week_total": digest.next_week_total,
+        "next_week_busiest": digest.next_week_busiest,
+        "upcoming_events": [
+            {"date": e.event_date.isoformat(), "title": e.title, "kind": e.kind}
+            for e in digest.upcoming_events
+        ],
     }
 
 
