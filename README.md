@@ -11,7 +11,7 @@ time** — it logs attendance in one tap, tells you *exactly how many classes yo
 can skip before the 75% cliff*, schedules your daily goals into your free gaps,
 and nudges you before it's too late.
 
-<img src="assets/demo.png" alt="Lumina demo — one-tap logging, the recovery-cliff alert, a gap nudge, and a /scan preview" width="640">
+<img src="assets/demo.jpeg" alt="Lumina demo — one-tap logging, the recovery-cliff alert, a gap nudge, and a /scan preview" width="300">
 
 **The one architectural idea:** a **deterministic core** does all the math —
 attendance risk, gap detection, scheduling, negotiation — and the LLM only
