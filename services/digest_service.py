@@ -13,6 +13,7 @@ from datetime import date, timedelta
 
 from sqlalchemy.orm import Session
 
+from app.time import today as local_today
 from logic.exams import class_instances_between
 from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject, TimetableSlot
 from models.calendar import CalendarEvent
@@ -66,7 +67,7 @@ def _weekday_counts(db: Session, subject_id: int) -> dict[int, int]:
 
 def build_weekly_digest(db: Session, today: date | None = None) -> WeeklyDigest:
     """The week containing `today` (Monday..Sunday) recapped deterministically."""
-    today = today or date.today()
+    today = today or local_today()
     week_start = today - timedelta(days=today.weekday())
     week_end = week_start + timedelta(days=6)
 

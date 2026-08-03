@@ -6,10 +6,9 @@ math in `logic.coverage`. Feeds the /why explainer and /syllabus listing.
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from sqlalchemy.orm import Session
 
+from app.time import now as local_now
 from logic.coverage import CoverageSnapshot, coverage_snapshot
 from models.academic import Subject, SubjectCoverage
 from services.attendance_service import find_subject
@@ -35,7 +34,7 @@ def set_coverage(
     else:
         row.covered_topics = covered
         row.total_topics = total
-        row.updated_at = datetime.now()
+        row.updated_at = local_now()
     db.commit()
     return subject, coverage_snapshot(covered, total)
 

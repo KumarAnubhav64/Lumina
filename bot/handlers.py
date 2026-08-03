@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import io
 import re
-from datetime import date, datetime, time
+from datetime import date, time
 
 from telegram import InputFile, Update
 from telegram.ext import ContextTypes
@@ -17,6 +17,8 @@ from agents.assistant import answer_question
 from agents.explainer import explain_attendance
 from app.config import settings
 from app.db import SessionLocal
+from app.time import now as local_now
+from app.time import today as local_today
 from bot import calendar_scan_flow, messages, scan_flow
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
@@ -74,8 +76,8 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await _authorized(update):
         return
-    today = date.today()
-    now = datetime.now().time()
+    today = local_today()
+    now = local_now().time()
     with SessionLocal() as db:
         entries = entries_for_date(db, today)
         plan = plan_for_day(db, today)
@@ -125,7 +127,7 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "I'm read-only — I answer from computed facts, I never change anything."
         )
         return
-    now = datetime.now().time()
+    now = local_now().time()
     with SessionLocal() as db:
         world_state = build_world_state(db, now)
         history = recent_messages(db, chat_id)
@@ -308,7 +310,7 @@ async def add_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         except ValueError as exc:
             await update.effective_message.reply_text(str(exc))
             return
-        plan = plan_for_day(db, date.today())
+        plan = plan_for_day(db, local_today())
     await update.effective_message.reply_text(
         messages.activity_added_text(activity.name, activity.minutes_per_day, min_minutes)
         + "\n\n"
@@ -322,7 +324,7 @@ async def activities(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     with SessionLocal() as db:
         goals = list_activities(db)
-        plan = plan_for_day(db, date.today())
+        plan = plan_for_day(db, local_today())
     await update.effective_message.reply_text(
         messages.activity_list_text(goals) + "\n\n" + messages.activity_plan_text(plan)
     )

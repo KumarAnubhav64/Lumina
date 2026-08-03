@@ -47,4 +47,8 @@ class InteractionLog(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     event_type: Mapped[str] = mapped_column(String(50), nullable=False)
     key: Mapped[str] = mapped_column(String(120), nullable=False)
+    # NOTE: written by bot/triggers._mark_event as LOCAL time (app.time.now)
+    # so the daily-proactive-budget window (computed from the same local
+    # clock) never miscounts near midnight. Always pass created_at explicitly;
+    # this default is UTC and must not be relied on for budget rows.
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)

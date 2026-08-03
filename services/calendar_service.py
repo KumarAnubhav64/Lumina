@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.time import today as local_today
 from logic.calendar_scan import (
     KIND_EXAM,
     KIND_HOLIDAY,
@@ -70,7 +71,7 @@ def list_events(
     """Events ordered by date; upcoming-only by default."""
     query = db.query(CalendarEvent).order_by(CalendarEvent.event_date)
     if not include_past:
-        query = query.filter(CalendarEvent.event_date >= date.today())
+        query = query.filter(CalendarEvent.event_date >= local_today())
     return query.limit(limit).all()
 
 
@@ -99,7 +100,7 @@ def is_holiday(db: Session, day: date) -> bool:
 
 def upcoming_events(db: Session, days: int = 14) -> list[CalendarEvent]:
     """Events from today through today+days (used by the weekly digest)."""
-    today = date.today()
+    today = local_today()
     horizon = today + timedelta(days=days)
     return (
         db.query(CalendarEvent)

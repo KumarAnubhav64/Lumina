@@ -12,6 +12,7 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
+from app.time import today as local_today
 from logic.exams import class_instances_between, days_until
 from models.academic import DayOfWeek, Exam, TimetableSlot
 from services.attendance_service import find_subject
@@ -82,7 +83,7 @@ def remove_exam(db: Session, subject_arg: str, label: str | None = None) -> bool
 
 def list_exams(db: Session, today: date | None = None) -> list[ExamCountdown]:
     """All exams ordered by date, with deterministic countdown fields."""
-    today = today or date.today()
+    today = today or local_today()
     out: list[ExamCountdown] = []
     for exam in db.query(Exam).order_by(Exam.exam_date).all():
         subject = exam.subject

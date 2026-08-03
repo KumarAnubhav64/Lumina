@@ -9,8 +9,6 @@ bot/triggers.py.
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -22,6 +20,7 @@ from telegram.ext import (
 
 from app.config import settings
 from app.db import SessionLocal
+from app.time import now as local_now
 from bot import handlers, messages
 from bot.triggers import (
     due_attendance_prompts,
@@ -47,7 +46,9 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
-    now = datetime.now()
+    # Local (user-timezone) wall clock — the trigger windows (08:00 risk
+    # alert, 19:00 Sunday digest) are defined in the user's time, not UTC.
+    now = local_now()
     with SessionLocal() as db:
         prompts = due_attendance_prompts(db, now)
         nudges = due_gap_nudges(db, now)

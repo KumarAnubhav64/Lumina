@@ -31,6 +31,8 @@ services:
         sync: false
       - key: ALLOWED_CHAT_IDS
         sync: false
+      - key: TIMEZONE
+        value: Asia/Kolkata # triggers/status use this wall clock, not the server's UTC
       - key: PUBLIC_WEBHOOK_URL
         sync: false # e.g. https://lumina.onrender.com/webhook
       - key: WEBHOOK_SECRET

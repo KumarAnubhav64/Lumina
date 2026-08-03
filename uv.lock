@@ -421,6 +421,7 @@ dependencies = [
     { name = "python-telegram-bot", extra = ["job-queue"] },
     { name = "requests" },
     { name = "sqlalchemy", extra = ["asyncio"] },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 
@@ -442,6 +443,7 @@ requires-dist = [
     { name = "python-telegram-bot", extras = ["job-queue"], specifier = "==20.7" },
     { name = "requests", specifier = ">=2.32.5" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.46" },
+    { name = "tzdata", specifier = ">=2026.3" },
     { name = "uvicorn", specifier = ">=0.40.0" },
 ]
 

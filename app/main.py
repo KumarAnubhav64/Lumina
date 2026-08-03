@@ -1,7 +1,7 @@
 import base64
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import date, datetime, time
+from datetime import date, time
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
@@ -10,6 +10,8 @@ from agents.assistant import answer_question
 from agents.explainer import explain_attendance
 from app.config import settings
 from app.db import SessionLocal
+from app.time import now as local_now
+from app.time import today as local_today
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_gap, find_gaps, next_class
 from models.academic import DayOfWeek, Subject
@@ -209,7 +211,7 @@ async def api_ask(request: AskRequest):
     if not question:
         raise HTTPException(status_code=400, detail="question must not be empty")
     with SessionLocal() as db:
-        world_state = build_world_state(db, datetime.now().time())
+        world_state = build_world_state(db, local_now().time())
     answer = await answer_question(question, world_state)
     return {"question": question, "answer": answer}
 
@@ -249,10 +251,10 @@ def activities_delete(name: str):
 def activities_plan(date_str: str | None = None):
     """Today's deterministic plan: activities scheduled into free gaps.
 
-    `date_str` must be YYYY-MM-DD (defaults to today).
+    `date_str` must be YYYY-MM-DD (defaults to today, user timezone).
     """
     try:
-        day = date.fromisoformat(date_str) if date_str else date.today()
+        day = date.fromisoformat(date_str) if date_str else local_today()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date, expected YYYY-MM-DD")
     with SessionLocal() as db:
@@ -471,7 +473,7 @@ def timetable_gaps(date_str: str | None = None):
     `date_str` must be YYYY-MM-DD.
     """
     try:
-        day = date.fromisoformat(date_str) if date_str else date.today()
+        day = date.fromisoformat(date_str) if date_str else local_today()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date, expected YYYY-MM-DD")
 
@@ -479,7 +481,7 @@ def timetable_gaps(date_str: str | None = None):
         entries = entries_for_date(db, day)
 
     slots = slots_for_entries(entries)
-    now = datetime.now().time()
+    now = local_now().time()
     current = current_gap(slots, now)
     upcoming = next_class(slots, now)
     return {

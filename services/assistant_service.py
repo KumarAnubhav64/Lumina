@@ -13,6 +13,7 @@ from datetime import date, time
 from sqlalchemy.orm import Session
 
 from agents.assistant import MAX_HISTORY_MESSAGES, render_world_state
+from app.time import today as local_today
 from logic.gaps import current_class, current_gap, find_gaps, next_class
 from models.academic import DayOfWeek
 from models.bot import ConversationMessage
@@ -49,7 +50,7 @@ def build_world_state(db: Session, now: time, today: date | None = None) -> str:
 
     `today` is injectable for deterministic tests.
     """
-    today = today or date.today()
+    today = today or local_today()
     entries = entries_for_date(db, today)
     slots = slots_for_entries(entries)
     gaps = find_gaps(slots)

@@ -16,6 +16,7 @@ dependencies = [
     "python-telegram-bot[job-queue]==20.7",
     "requests>=2.32.5",
     "sqlalchemy[asyncio]>=2.0.46",
+    "tzdata>=2026.3",
     "uvicorn>=0.40.0",
 ]
 

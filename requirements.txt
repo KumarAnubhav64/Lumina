@@ -138,8 +138,10 @@ typing-inspection==0.4.2
     # via
     #   fastapi
     #   pydantic
-tzdata==2026.3 ; sys_platform == 'win32'
-    # via tzlocal
+tzdata==2026.3
+    # via
+    #   lumina
+    #   tzlocal
 tzlocal==5.4.4
     # via apscheduler
 urllib3==2.6.3

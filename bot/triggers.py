@@ -20,6 +20,7 @@ from datetime import date, datetime, time as dtime
 
 from sqlalchemy.orm import Session
 
+from app.time import now as local_now
 from logic.attendance import RiskTier
 from logic.gaps import find_gaps
 from logic.scheduling import format_minutes
@@ -88,7 +89,9 @@ def _has_event(db: Session, event_type: str, key: str) -> bool:
 
 def _mark_event(db: Session, event_type: str, key: str) -> None:
     if not _has_event(db, event_type, key):
-        db.add(InteractionLog(event_type=event_type, key=key, created_at=datetime.now()))
+        # Local wall-clock so the daily-budget window (which is computed from
+        # the same local clock) never miscounts near midnight.
+        db.add(InteractionLog(event_type=event_type, key=key, created_at=local_now()))
         db.commit()
 
 
