@@ -21,7 +21,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
 from app.time import today as local_today
-from bot import calendar_scan_flow, idea_flow, messages, scan_flow
+from bot import calendar_scan_flow, gap_plan_flow, idea_flow, messages, scan_flow
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
 from logic.folders import build_tree, is_inside, normalize_folder
@@ -46,6 +46,7 @@ from services.coverage_service import list_coverage, set_coverage
 from services.digest_service import build_weekly_digest
 from services.exam_service import add_exam, list_exams, remove_exam
 from services.export_service import attendance_csv_text
+from services.gap_plan_service import store_plan as store_gap_plan
 from services.idea_service import (
     count_inbox_open,
     count_open,
@@ -315,11 +316,12 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Abort a pending /scan flow or an armed idea edit."""
+    """Abort a pending /scan flow, an armed idea edit, or a gap-plan ask."""
     if not await _authorized(update):
         return
     scan_flow.cancel(update.effective_chat.id)
     idea_flow.cancel(update.effective_chat.id)
+    gap_plan_flow.cancel(update.effective_chat.id)
     await update.effective_message.reply_text(messages.scan_cancelled_text())
 
 
@@ -584,11 +586,13 @@ async def _send_idea(message, idea) -> None:
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Plain text is ignored unless an idea edit is armed (the ✏️ button).
+    """Plain text is consumed ONLY by an armed interaction — nothing else.
 
-    Saving is command-gated: ideas are only created by /idea <text> or the
-    /idea photo flow — never by an unhandled message. Commands don't reach
-    this handler (PTB routes them first; it's registered with ~filters.COMMAND).
+    1. An armed idea edit (the ✏️ button) rewrites that idea.
+    2. A pending gap-plan ask (Slice M) captures the reply as the user's own
+       plan for that gap — never a suggestion, never auto-saved otherwise.
+    Commands don't reach this handler (PTB routes them first; registered
+    with ~filters.COMMAND).
     """
     if not await _authorized(update):
         return
@@ -597,19 +601,36 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not text:
         return
     editing = idea_flow.editing_idea(chat_id)
-    if editing is None:
-        return  # not an armed edit — ignore
-    idea_flow.finish_edit(chat_id)
-    with SessionLocal() as db:
-        try:
-            updated = update_idea(db, chat_id, editing, content=text)
-        except ValueError as exc:
-            await update.effective_message.reply_text(str(exc))
+    if editing is not None:
+        idea_flow.finish_edit(chat_id)
+        with SessionLocal() as db:
+            try:
+                updated = update_idea(db, chat_id, editing, content=text)
+            except ValueError as exc:
+                await update.effective_message.reply_text(str(exc))
+                return
+            if updated is None:
+                await update.effective_message.reply_text(messages.idea_not_found_text(editing))
+                return
+        await update.effective_message.reply_text(messages.idea_edited_text(editing))
+        return
+    pending = gap_plan_flow.take(chat_id)
+    if pending is not None:
+        day, gap_start, gap_end = pending
+        now = local_now()
+        if day != now.date() or now.time() >= gap_end:
+            # The gap is over — don't store a plan that can never be reminded.
+            await update.effective_message.reply_text(messages.gap_plan_stale_text())
             return
-        if updated is None:
-            await update.effective_message.reply_text(messages.idea_not_found_text(editing))
-            return
-    await update.effective_message.reply_text(messages.idea_edited_text(editing))
+        with SessionLocal() as db:
+            try:
+                store_gap_plan(db, chat_id, day, gap_start, gap_end, text)
+            except ValueError as exc:
+                await update.effective_message.reply_text(str(exc))
+                return
+        await update.effective_message.reply_text(messages.gap_plan_confirmed_text(text))
+        return
+    # nothing armed — ignore
 
 
 async def idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -942,6 +963,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await query.answer()
     if data.startswith("log:"):
         await _handle_log_callback(query, data)
+    elif data.startswith("gapask:"):
+        await _handle_gap_ask_callback(query, data)
     elif data.startswith("gap:"):
         await _handle_gap_callback(query, data)
     elif data.startswith("scan:"):
@@ -1000,6 +1023,21 @@ async def _handle_scan_callback(query, data: str) -> None:
     else:  # cancel
         scan_flow.cancel(chat_id)
         await query.edit_message_text(messages.scan_cancelled_text())
+
+
+async def _handle_gap_ask_callback(query, data: str) -> None:
+    """The Skip button on a per-gap plan ask (Slice M).
+
+    Format: gapask:<YYYY-MM-DD>:<HH>:<MM>:SKIP — five colon-separated
+    segments because the start time contains a colon.
+    """
+    parts = data.split(":")
+    if len(parts) != 5:
+        return
+    _prefix, _day_str, _hour, _minute, action = parts
+    if action == "SKIP":
+        gap_plan_flow.cancel(query.message.chat.id)
+        await query.edit_message_text(messages.gap_plan_skipped_text())
 
 
 async def _handle_gap_callback(query, data: str) -> None:

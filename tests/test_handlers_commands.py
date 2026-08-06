@@ -14,7 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.config import settings
-from bot import handlers, idea_flow, messages
+from bot import gap_plan_flow, handlers, idea_flow, messages
 from models import academic, activity, bot, calendar, idea  # noqa: F401 — register tables
 from models.academic import (
     AttendanceLog,
@@ -1007,3 +1007,67 @@ class TestUmbrellaCommands:
         u = make_update(["why", "is", "my", "attendance", "low"])
         run(handlers.ask(u, FakeContext(["why", "is", "my", "attendance", "low"])))
         assert u.effective_message.sent_text == "answered: why is my attendance low"
+
+
+class TestGapPlanFlow:
+    """Slice M — the 'one rule': the user's reply to a gap ask becomes their
+    plan, and it's quoted back in the mid-gap reminder."""
+
+    def test_text_captures_plan_when_ask_armed(self, db, monkeypatch):
+        from models.bot import GapPlan
+
+        monkeypatch.setattr(handlers, "local_now", lambda: datetime(2026, 8, 3, 10, 30))
+        gap_plan_flow.begin(1, date(2026, 8, 3), time(10, 0), time(11, 0))
+        u = make_update(text="1 DSA problem and revise sorting")
+        run(handlers.handle_text(u, FakeContext()))
+        assert "Got it" in u.effective_message.sent_text
+        with db() as session:
+            plan = session.query(GapPlan).first()
+            assert plan.plan_text == "1 DSA problem and revise sorting"
+            assert plan.day == date(2026, 8, 3)
+            assert plan.gap_start == time(10, 0)
+
+    def test_stale_gap_reply_not_stored(self, db, monkeypatch):
+        from models.bot import GapPlan
+
+        monkeypatch.setattr(handlers, "local_now", lambda: datetime(2026, 8, 3, 10, 30))
+        gap_plan_flow.begin(1, date(2026, 8, 3), time(8, 0), time(9, 0))  # already ended
+        u = make_update(text="too late")
+        run(handlers.handle_text(u, FakeContext()))
+        assert "already ended" in u.effective_message.sent_text
+        with db() as session:
+            assert session.query(GapPlan).count() == 0
+
+    def test_later_ask_overwrites_pending_and_captures(self, db, monkeypatch):
+        # The user ignores gap 1's ask; gap 2's ask overwrites the pending
+        # flow. Their reply becomes gap 2's plan (the message they're
+        # actually answering) — never gap 1's.
+        from models.bot import GapPlan
+
+        monkeypatch.setattr(handlers, "local_now", lambda: datetime(2026, 8, 3, 11, 5))
+        gap_plan_flow.begin(1, date(2026, 8, 3), time(10, 0), time(11, 0))  # gap 1 (ignored)
+        gap_plan_flow.begin(1, date(2026, 8, 3), time(11, 0), time(12, 0))  # gap 2
+        u = make_update(text="revise notes")
+        run(handlers.handle_text(u, FakeContext()))
+        assert "Got it" in u.effective_message.sent_text
+        with db() as session:
+            plan = session.query(GapPlan).first()
+            assert plan.gap_start == time(11, 0)
+            assert plan.plan_text == "revise notes"
+
+    def test_text_ignored_without_armed_flow(self, db):
+        u = make_update(text="just a thought")
+        run(handlers.handle_text(u, FakeContext()))
+        assert u.effective_message.sent_text is None
+
+    def test_gapask_skip_callback(self, db):
+        u = make_update(data="gapask:2026-08-03:10:00:SKIP")
+        run(handlers.handle_callback(u, FakeContext()))
+        assert u.callback_query.answered
+        assert "skipping" in u.callback_query.edited_text
+
+    def test_cancel_clears_pending_ask(self, db):
+        gap_plan_flow.begin(1, date(2026, 8, 3), time(10, 0), time(11, 0))
+        u = make_update()
+        run(handlers.cancel(u, FakeContext()))
+        assert gap_plan_flow.awaiting(1) is False

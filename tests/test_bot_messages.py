@@ -40,21 +40,40 @@ class TestAttendancePrompt:
         ]
 
 
-class TestGapNudge:
-    def test_text_with_following(self):
-        gap = Gap(time(10, 0), time(11, 0), 60)
-        text = messages.gap_nudge_text(gap, "DSA", "Japanese")
-        assert "60-minute gap" in text and "until DSA at 11:00" in text and "Japanese" in text
+class TestGapPlanMessages:
+    def test_ask_text_with_following(self):
+        text = messages.gap_plan_ask_text(60, time(11, 0), "DSA")
+        assert "60 minutes" in text and "until DSA at 11:00" in text
+        assert "ONE thing" in text
 
-    def test_text_without_following(self):
-        gap = Gap(time(10, 0), time(11, 0), 60)
-        text = messages.gap_nudge_text(gap, None, "revision")
+    def test_ask_text_with_hint(self):
+        text = messages.gap_plan_ask_text(60, time(11, 0), "DSA", hint="DSA (1h)")
+        assert "DSA (1h)" in text  # the scheduled activity is a hint, not a suggestion
+
+    def test_ask_text_without_following(self):
+        text = messages.gap_plan_ask_text(45, None, None)
         assert "until" not in text
 
-    def test_markup_callback_data(self):
-        markup = messages.gap_nudge_markup(date(2026, 8, 3), time(10, 0))
+    def test_ask_markup_skip_callback(self):
+        markup = messages.gap_plan_ask_markup(date(2026, 8, 3), time(10, 0))
+        data = [b.callback_data for row in markup.inline_keyboard for b in row]
+        assert data == ["gapask:2026-08-03:10:00:SKIP"]
+
+    def test_remind_text_quotes_plan(self):
+        text = messages.gap_plan_remind_text("1 DSA problem", 13, "DSA", time(11, 0))
+        assert "You said: 1 DSA problem" in text
+        assert "13 min left" in text and "until DSA at 11:00" in text
+
+    def test_remind_markup_buttons(self):
+        markup = messages.gap_plan_remind_markup(date(2026, 8, 3), time(10, 0))
         data = [b.callback_data for row in markup.inline_keyboard for b in row]
         assert data == ["gap:2026-08-03:10:00:DO", "gap:2026-08-03:10:00:SKIP"]
+
+    def test_confirmed_skipped_and_stale_text(self):
+        assert "Got it" in messages.gap_plan_confirmed_text("1 DSA problem")
+        assert "1 DSA problem" in messages.gap_plan_confirmed_text("1 DSA problem")
+        assert "skipping" in messages.gap_plan_skipped_text()
+        assert "already ended" in messages.gap_plan_stale_text()
 
 
 class TestReportText:

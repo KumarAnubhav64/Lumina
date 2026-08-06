@@ -2,14 +2,14 @@ from datetime import date, datetime, time, timedelta
 
 from logic.attendance import RiskTier
 from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject, TimetableSlot
-from models.bot import BotState
+from models.bot import BotState, GapPlan
 from services.attendance_service import find_subject, risk_report
 from bot import triggers
 from bot.triggers import (
     due_attendance_prompts,
-    due_gap_nudges,
+    due_gap_plan_asks,
+    due_gap_plan_reminders,
     due_risk_alert,
-    mark_nudge_sent,
     set_silent_mode,
 )
 
@@ -103,7 +103,7 @@ class TestAttendancePrompts:
         assert len(due_attendance_prompts(db, now)) == 1
 
 
-class TestGapNudges:
+class TestGapPlanAsks:
     def _seed(self, db):
         dbms = add_subject(db)
         dsa = add_subject(db, code="CS201", name="DSA")
@@ -111,87 +111,131 @@ class TestGapNudges:
         add_slot(db, dsa, DayOfWeek.MONDAY, time(11, 0), time(12, 0))
         return dbms, dsa
 
-    def test_nudges_in_long_gap(self, db):
+    def test_ask_in_long_gap(self, db):
         self._seed(db)
         now = datetime(2026, 8, 3, 10, 30)  # 60-min gap
-        nudges = due_gap_nudges(db, now)
-        assert len(nudges) == 1
-        assert nudges[0].duration_minutes == 60
-        assert nudges[0].following_subject == "DSA"
+        asks = due_gap_plan_asks(db, now)
+        assert len(asks) == 1
+        assert asks[0].duration_minutes == 60
+        assert asks[0].following_subject == "DSA"
 
-    def test_no_nudge_when_not_in_gap(self, db):
+    def test_no_ask_when_not_in_gap(self, db):
         self._seed(db)
-        now = datetime(2026, 8, 3, 9, 30)  # in class
-        assert due_gap_nudges(db, now) == []
+        assert due_gap_plan_asks(db, datetime(2026, 8, 3, 9, 30)) == []
 
-    def test_no_nudge_after_hours(self, db):
+    def test_no_ask_after_hours(self, db):
         self._seed(db)
-        now = datetime(2026, 8, 3, 21, 30)
-        assert due_gap_nudges(db, now) == []
+        assert due_gap_plan_asks(db, datetime(2026, 8, 3, 21, 30)) == []
 
-    def test_no_nudge_when_silent(self, db):
+    def test_no_ask_when_silent(self, db):
         self._seed(db)
         set_silent_mode(db, True)
-        now = datetime(2026, 8, 3, 10, 30)
-        assert due_gap_nudges(db, now) == []
+        assert due_gap_plan_asks(db, datetime(2026, 8, 3, 10, 30)) == []
 
-    def test_no_nudge_when_budget_exhausted(self, db):
+    def test_ask_fires_even_when_budget_exhausted(self, db):
+        # The ask is a functional question (it needs the user's input), so it
+        # is NOT gated by the daily proactive budget — the reminder is.
         self._seed(db)
-        now = datetime(2026, 8, 3, 10, 30)
-        nudges = due_gap_nudges(db, now)
-        mark_nudge_sent(db, nudges[0])
-        # add a second proactive event today to exhaust the budget of 2
         from models.bot import InteractionLog
 
-        db.add(
-            InteractionLog(
-                event_type=triggers.EVENT_RISK_ALERT,
-                key="2026-08-03",
-                created_at=now,
+        for i in range(5):
+            db.add(
+                InteractionLog(
+                    event_type=triggers.EVENT_RISK_ALERT,
+                    key=f"b-{i}",
+                    created_at=datetime(2026, 8, 3, 8, 0),
+                )
             )
-        )
         db.commit()
-        assert due_gap_nudges(db, now) == []
+        asks = due_gap_plan_asks(db, datetime(2026, 8, 3, 10, 30))
+        assert len(asks) == 1
 
-    def test_no_duplicate_nudge(self, db):
+    def test_no_duplicate_ask(self, db):
         self._seed(db)
         now = datetime(2026, 8, 3, 10, 30)
-        nudges = due_gap_nudges(db, now)
-        mark_nudge_sent(db, nudges[0])
-        assert due_gap_nudges(db, now) == []
+        asks = due_gap_plan_asks(db, now)
+        triggers.mark_plan_ask_sent(db, asks[0])
+        assert due_gap_plan_asks(db, now) == []
 
-    def test_nudge_suggests_scheduled_activity(self, db):
+    def test_ask_hints_scheduled_activity(self, db):
+        # The scheduled activity is a HINT now, not a suggestion — the plan
+        # must come from the user, but they get to see what was planned.
         from models.activity import DailyActivity
 
-        # Seeds: classes 09:00-10:00 and 11:00-12:00 → gap 10:00-11:00 (60 min).
-        # Gaps fill before the evening window, so DSA's first session starts
-        # right at 10:00 — the nudge must say exactly that, not a guess.
         self._seed(db)
         db.add(DailyActivity(name="DSA", minutes_per_day=240))
         db.add(DailyActivity(name="Japanese", minutes_per_day=30))
         db.commit()
-        now = datetime(2026, 8, 3, 10, 30)
-        nudges = due_gap_nudges(db, now)
-        assert len(nudges) == 1
-        assert nudges[0].suggestion == "DSA (1h)"
+        asks = due_gap_plan_asks(db, datetime(2026, 8, 3, 10, 30))
+        assert len(asks) == 1
+        assert asks[0].hint == "DSA (1h)"
 
-    def test_nudge_falls_back_to_goals_without_activities(self, db):
-        self._seed(db)
-        now = datetime(2026, 8, 3, 10, 30)
-        nudges = due_gap_nudges(db, now)
-        assert nudges[0].suggestion in triggers.SUGGESTED_GOALS
 
-    def test_nudge_does_not_suggest_ended_session(self, db):
-        from models.activity import DailyActivity
-
-        # Japanese (30 min) schedules into the 10:00-11:00 gap as 10:00-10:30.
-        # A nudge at 10:35 must not recommend a session that already ended.
-        self._seed(db)
-        db.add(DailyActivity(name="Japanese", minutes_per_day=30))
+class TestGapPlanReminders:
+    def _commit(self, db, gap_start=time(10, 0), gap_end=time(11, 0)):
+        plan = GapPlan(
+            chat_id=1, day=MONDAY, gap_start=gap_start, gap_end=gap_end,
+            plan_text="1 DSA problem",
+        )
+        db.add(plan)
         db.commit()
-        nudges = due_gap_nudges(db, datetime(2026, 8, 3, 10, 35))
-        assert len(nudges) == 1
-        assert nudges[0].suggestion in triggers.SUGGESTED_GOALS
+        return plan
+
+    def test_reminder_when_plan_nearly_over(self, db):
+        self._commit(db)
+        reminders = due_gap_plan_reminders(db, datetime(2026, 8, 3, 10, 47))  # 13 min left
+        assert len(reminders) == 1
+        assert reminders[0].plan_text == "1 DSA problem"
+        assert reminders[0].remaining_minutes == 13
+
+    def test_no_reminder_too_early(self, db):
+        self._commit(db)
+        # 40 min left — before the ~15-min reminder window.
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 10, 20)) == []
+
+    def test_no_reminder_before_gap(self, db):
+        self._commit(db)
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 9, 55)) == []
+
+    def test_no_reminder_after_gap(self, db):
+        self._commit(db)
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 11, 5)) == []
+
+    def test_no_reminder_without_plan(self, db):
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 10, 47)) == []
+
+    def test_no_reminder_after_marked(self, db):
+        plan = self._commit(db)
+        reminders = due_gap_plan_reminders(db, datetime(2026, 8, 3, 10, 47))
+        triggers.mark_plan_reminded(db, reminders[0])
+        assert plan.reminded is True
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 10, 47)) == []
+
+    def test_reminder_gated_by_budget(self, db):
+        self._commit(db)
+        from models.bot import InteractionLog
+
+        # Two proactive events today exhaust the budget of 2 — no reminder.
+        for i in range(2):
+            db.add(
+                InteractionLog(
+                    event_type=triggers.EVENT_RISK_ALERT,
+                    key=f"b-{i}",
+                    created_at=datetime(2026, 8, 3, 8, 0),
+                )
+            )
+        db.commit()
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 10, 47)) == []
+
+    def test_reminder_gated_by_silent(self, db):
+        self._commit(db)
+        set_silent_mode(db, True)
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 10, 47)) == []
+
+    def test_reminder_gated_by_after_hours(self, db):
+        self._commit(db, gap_start=time(20, 0), gap_end=time(21, 30))
+        # In the gap with 10 min left, but past the 21:00 cutoff.
+        assert due_gap_plan_reminders(db, datetime(2026, 8, 3, 21, 20)) == []
 
 
 class TestWeeklyDigest:

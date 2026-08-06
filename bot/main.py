@@ -22,20 +22,21 @@ from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
 from bot import commands as bot_commands
-from bot import handlers, messages
+from bot import gap_plan_flow, handlers, messages
 from bot.triggers import (
     due_attendance_prompts,
-    due_gap_nudges,
+    due_gap_plan_asks,
+    due_gap_plan_reminders,
     due_risk_alert,
     due_weekly_digest,
     mark_alert_sent,
     mark_digest_sent,
-    mark_nudge_sent,
+    mark_plan_ask_sent,
+    mark_plan_reminded,
     mark_prompt_sent,
 )
 from services.digest_service import build_weekly_digest
 from logic.attendance import RiskTier
-from logic.gaps import Gap
 from services.attendance_service import risk_report
 
 TRIGGER_INTERVAL_SECONDS = 300
@@ -52,7 +53,8 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
     now = local_now()
     with SessionLocal() as db:
         prompts = due_attendance_prompts(db, now)
-        nudges = due_gap_nudges(db, now)
+        asks = due_gap_plan_asks(db, now)
+        reminders = due_gap_plan_reminders(db, now)
         alerts = due_risk_alert(db, now)
         digests = due_weekly_digest(db, now)
 
@@ -69,17 +71,34 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
                 mark_prompt_sent(db, prompt)
 
-            for nudge in nudges:
+            for ask in asks:
+                # Slice M: ask the user for THEIR plan for this gap, then
+                # arm the flow so their next text message is captured.
                 await context.bot.send_message(
                     chat_id=chat_id,
-                    text=messages.gap_nudge_text(
-                        Gap(nudge.start, nudge.end, nudge.duration_minutes),
-                        nudge.following_subject,
-                        nudge.suggestion,
+                    text=messages.gap_plan_ask_text(
+                        ask.duration_minutes, ask.end, ask.following_subject, ask.hint
                     ),
-                    reply_markup=messages.gap_nudge_markup(nudge.day, nudge.start),
+                    reply_markup=messages.gap_plan_ask_markup(ask.day, ask.start),
                 )
-                mark_nudge_sent(db, nudge)
+                gap_plan_flow.begin(chat_id, ask.day, ask.start, ask.end)
+                mark_plan_ask_sent(db, ask)
+
+            for reminder in reminders:
+                # Quote the user's own plan back when their gap is nearly over.
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=messages.gap_plan_remind_text(
+                        reminder.plan_text,
+                        reminder.remaining_minutes,
+                        reminder.following_subject,
+                        reminder.end,
+                    ),
+                    reply_markup=messages.gap_plan_remind_markup(
+                        reminder.day, reminder.start
+                    ),
+                )
+                mark_plan_reminded(db, reminder)
 
             for alert in alerts:
                 at_risk = [

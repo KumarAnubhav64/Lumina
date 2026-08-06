@@ -141,16 +141,52 @@ def attendance_prompt_markup(subject_code: str, day: date) -> InlineKeyboardMark
     return InlineKeyboardMarkup([buttons])
 
 
-def gap_nudge_text(gap: Gap, following_subject: str | None, suggestion: str) -> str:
+# --- per-gap plans (Slice M — the 'one rule') ------------------------------
+# The bot asks the user for THEIR plan for each gap, then quotes it back in
+# a mid-gap reminder. The plan is always the user's own words, never a guess.
+
+
+def gap_plan_ask_text(
+    duration_minutes: int,
+    end: time | None,
+    following_subject: str | None,
+    hint: str | None = None,
+) -> str:
     until = (
-        f" until {following_subject} at {gap.end.strftime('%H:%M')}"
-        if following_subject
+        f" until {following_subject} at {end.strftime('%H:%M')}"
+        if following_subject and end
         else ""
     )
-    return f"You have a {gap.duration_minutes}-minute gap{until}. Want to do {suggestion}?"
+    hint_line = (
+        f"\n(Scheduled: {hint} — but what will you actually do?)" if hint else ""
+    )
+    return (
+        f"🕐 Free for {duration_minutes} minutes{until}.\n"
+        "What's the ONE thing you'll do in this gap? Reply with your plan — "
+        f"or tap Skip.{hint_line}"
+    )
 
 
-def gap_nudge_markup(day: date, start: time) -> InlineKeyboardMarkup:
+def gap_plan_ask_markup(day: date, start: time) -> InlineKeyboardMarkup:
+    key = f"gapask:{day.isoformat()}:{start.strftime('%H:%M')}"
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Skip", callback_data=f"{key}:SKIP")]])
+
+
+def gap_plan_remind_text(
+    plan_text: str,
+    remaining_minutes: int,
+    following_subject: str | None,
+    end: time | None,
+) -> str:
+    until = (
+        f" until {following_subject} at {end.strftime('%H:%M')}"
+        if following_subject and end
+        else ""
+    )
+    return f"⏰ You said: {plan_text}\n~{remaining_minutes} min left{until}. Go?"
+
+
+def gap_plan_remind_markup(day: date, start: time) -> InlineKeyboardMarkup:
     key = f"gap:{day.isoformat()}:{start.strftime('%H:%M')}"
     return InlineKeyboardMarkup(
         [
@@ -158,6 +194,21 @@ def gap_nudge_markup(day: date, start: time) -> InlineKeyboardMarkup:
             [InlineKeyboardButton("Skip", callback_data=f"{key}:SKIP")],
         ]
     )
+
+
+def gap_plan_confirmed_text(plan_text: str) -> str:
+    return (
+        f"🎯 Got it — \"{plan_text}\".\n"
+        "I'll remind you when there's ~15 minutes left."
+    )
+
+
+def gap_plan_stale_text() -> str:
+    return "That gap already ended — I'll ask you again at the next one."
+
+
+def gap_plan_skipped_text() -> str:
+    return "No problem — skipping this gap."
 
 
 def scan_instructions_text() -> str:

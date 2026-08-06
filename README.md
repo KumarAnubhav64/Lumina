@@ -40,6 +40,7 @@ scrolling for the practical, current guide.
 | **Slice J** — exams w/ countdowns, syllabus coverage, calendar ingestion (text + photo), manual `/edit`, weekly digest, CSV export | ✅ |
 | **Slice K** — **Brain** (ADHD idea inbox): command-gated capture, one-tap edit/done/delete, Obsidian-style folders + `#tags`, `/docs` markdown export, **`/vault` Obsidian ZIP**, `/inspire` brainstorm, **`/recommend` agentic command picker** | ✅ |
 | **Slice L** — consolidate the command surface to **11 umbrella commands** (`/today`, `/goal`, `/timetable`, `/academic`, `/idea`…); old names become hidden aliases, `/recommend` surfaces the right one | ✅ |
+| **Slice M** — the **one rule**: per-gap self-stated plans (`gap_plans`) — the bot asks what *you* will do in each free gap, then reminds you with your own words when ~15 min remain | ✅ |
 | **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
@@ -125,7 +126,7 @@ uv run python -m bot.main
 
 What it does (all deterministic — no LLM):
 - **1-tap attendance logging** — a few minutes after each class ends, it sends inline buttons (✅ Present / ❌ Absent / ↪ Cancelled); one tap logs it
-- **Gap nudges** — suggests something to do when you're in a ≥30-min free gap
+- **Gap nudges (the one rule)** — when a ≥30-min gap starts, the bot asks *what will YOU do in it*; your reply is quoted back mid-gap ("You said: …"). Self-generated plans beat suggestions (Gollwitzer & Sheeran, 2006)
 - **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
 - **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
@@ -330,6 +331,27 @@ Each umbrella dispatches to the *same* handler the old flat command used
 old names remain registered as **hidden aliases** (`bot/commands.py`
 `ALIASES` — documented, drift-guard-tested, not advertised). The Telegram
 `/` menu (`setMyCommands`) now shows just the 11.
+
+### Slice M — the "one rule" (per-gap plans)
+
+The research-backed upgrade from the ADHD audit
+([`docs/adhd-research.md`](docs/adhd-research.md)): a plan you state
+*yourself* sticks ~2× better than one handed to you (Gollwitzer & Sheeran,
+2006, d = 0.65). So the gap nudge no longer tells you what to do — it asks.
+
+- **Gap start** — instead of "Want to do DSA?", the bot asks: *"Free for 60
+  minutes until DSA at 11:00. What's the ONE thing you'll do? Reply with
+  your plan — or tap Skip."* Your scheduled activity, if any, shows as a
+  hint, not a command.
+- **You reply** — "do 1 DSA problem and revise sorting" → stored per gap
+  (the `gap_plans` table) → *"🎯 Got it — I'll remind you when there's ~15
+  minutes left."*
+- **~15 min before the gap ends** — the reminder quotes *you*: *"⏰ You
+  said: do 1 DSA problem and revise sorting. ~15 min left. Go?"* with
+  ▶ Start now / Skip. Skip = dropped, no guilt, no streak.
+- **Discipline preserved (§17.3)** — the ask is a *functional question*
+  (gated by `/silent` and 21:00, not budgeted); the reminder is the
+  budgeted nudge and counts toward the 2/day proactive budget.
 
 ### Slice K+ — /recommend, the agentic command picker
 
