@@ -39,12 +39,14 @@ class FakeMessage:
         self.photo = photo
         self.caption = caption
         self.sent_text = None
+        self.sent_kwargs = None
         self.sent_document = None
         self.sent_caption = None
         self.sent_photo_id = None
 
     async def reply_text(self, text, **kwargs):
         self.sent_text = text
+        self.sent_kwargs = kwargs
         return _Reply()
 
     async def reply_photo(self, photo=None, caption=None, **kwargs):
@@ -258,6 +260,21 @@ class TestEdit:
         run(handlers.edit(u, FakeContext()))
         assert "DBMS" in u.effective_message.sent_text
         assert "R-101" in u.effective_message.sent_text
+
+    def test_edit_list_sends_html_parse_mode_for_the_table(self, db):
+        # The <pre> table only renders when the message is sent with HTML
+        # parse mode — this wiring is the whole point of the feature.
+        with db() as session:
+            subj = seed_subject(session)
+            session.add(
+                TimetableSlot(subject_id=subj.id, day_of_week=DayOfWeek.MONDAY,
+                              start_time=time(9, 0), end_time=time(9, 55))
+            )
+            session.commit()
+        u = make_update()
+        run(handlers.edit(u, FakeContext()))
+        assert u.effective_message.sent_kwargs.get("parse_mode") == "HTML"
+        assert u.effective_message.sent_text.startswith("<pre>")
 
     def test_edit_set(self, db):
         with db() as session:

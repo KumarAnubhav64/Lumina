@@ -213,7 +213,7 @@ class TestEditMessages:
     def test_timetable_text_empty(self):
         assert "No timetable slots yet" in messages.timetable_text([])
 
-    def test_timetable_text_groups_by_day(self):
+    def test_timetable_text_is_a_pre_table(self):
         dbms = Subject(name="DBMS", code="CS-3001")
         dsa = Subject(name="DSA", code="CS-3007")
         slots = [
@@ -231,10 +231,64 @@ class TestEditMessages:
             ),
         ]
         text = messages.timetable_text(slots)
+        assert text.startswith("<pre>") and text.endswith("</pre>")
         assert "Monday" in text and "Tuesday" in text
-        assert "09:00-09:55 DBMS @ R-101" in text
-        assert "10:00-10:55 DSA" in text
-        assert "DBMS 🧪" in text  # lab marker
+        assert "09:00-09:55" in text
+        assert "DBMS 🧪" in text  # lab marker stays, inside its own cell
+        assert "R-101" in text
+        assert "─" in text and "│" in text  # real table borders
+
+    def test_timetable_table_escapes_html(self):
+        tricky = Subject(name="C & C++ <3", code="CS-1")
+        slots = [
+            TimetableSlot(
+                subject=tricky, day_of_week=DayOfWeek.MONDAY,
+                start_time=time(9, 0), end_time=time(9, 55), room_number=None, is_lab=False,
+            )
+        ]
+        text = messages.timetable_text(slots)
+        assert "&amp;" in text and "&lt;" in text  # escaped inside <pre>
+        assert "<3" not in text  # raw markup can never leak through
+
+    def test_timetable_table_alignment_survives_wide_emoji(self):
+        # The 🧪 lab marker is a 2-cell emoji — padding must still line every
+        # grid line up at the same display width (ragged tables are noise).
+        dbms = Subject(name="DBMS", code="CS-3001")
+        dsa = Subject(name="DSA", code="CS-3007")
+        slots = [
+            TimetableSlot(
+                subject=dbms, day_of_week=DayOfWeek.MONDAY,
+                start_time=time(9, 0), end_time=time(9, 55), room_number="R-101", is_lab=True,
+            ),
+            TimetableSlot(
+                subject=dsa, day_of_week=DayOfWeek.MONDAY,
+                start_time=time(10, 0), end_time=time(10, 55), room_number="R-202", is_lab=False,
+            ),
+        ]
+        body = messages.timetable_text(slots)[len("<pre>"):-len("</pre>")]
+        widths = {messages._disp_width(line) for line in body.splitlines()}
+        assert len(widths) == 1  # every line is exactly as wide as the others
+
+    def test_disp_width_counts_zero_width_marks_as_zero(self):
+        # U+FE0F (variation selector) renders as part of the emoji — it must
+        # not shift the column padding.
+        assert messages._disp_width("🎉️ Notes") == messages._disp_width("🎉 Notes")
+
+    def test_timetable_view_text_escapes_usage_hint(self):
+        dbms = Subject(name="DBMS", code="CS-3001")
+        slots = [
+            TimetableSlot(
+                subject=dbms, day_of_week=DayOfWeek.MONDAY,
+                start_time=time(9, 0), end_time=time(9, 55), room_number=None, is_lab=False,
+            )
+        ]
+        usage = "/timetable edit <day> <HH:MM-HH:MM> <subject>"
+        text = messages.timetable_view_text(slots, usage=usage)
+        assert text.startswith("<pre>") and "</pre>" in text
+        assert "&lt;day&gt;" in text and "&lt;subject&gt;" in text
+        assert "<day>" not in text  # the usage hint is escaped for HTML parse mode
+        # Without a usage hint the message ends at the closing tag.
+        assert messages.timetable_view_text(slots).endswith("</pre>")  # lab marker
 
     def test_edit_ok_text(self):
         text = messages.edit_ok_text(DayOfWeek.MONDAY, time(9, 0), time(9, 55), "DBMS", "R-101")

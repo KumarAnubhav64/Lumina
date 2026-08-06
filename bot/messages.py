@@ -5,6 +5,7 @@ No network, no DB — everything here is deterministic and testable.
 
 from __future__ import annotations
 
+import html
 from datetime import date, time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -743,23 +744,100 @@ def ideas_docs_markdown(ideas: list[Idea], generated_at: str | None = None) -> s
 # --- manual timetable editing (/edit) -------------------------------------
 
 
+def _disp_width(text: str) -> int:
+    """Display width in monospace cells: wide (CJK/emoji) chars cost 2,
+    zero-width marks (variation selectors, combining accents) cost 0."""
+    width = 0
+    for c in text:
+        cp = ord(c)
+        if 0x0300 <= cp <= 0x036F or 0xFE00 <= cp <= 0xFE0F:
+            continue  # combining mark / variation selector — zero width
+        width += 2 if cp > 0x2FFF else 1
+    return width
+
+
+def _pad_cell(cell: str, width: int) -> str:
+    """Right-pad a cell to `width` display cells (emoji-aware)."""
+    return cell + " " * max(0, width - _disp_width(cell))
+
+
+def _truncate_cell(cell: str, width: int) -> str:
+    """Truncate a cell to `width` display cells, ending with '…'."""
+    if _disp_width(cell) <= width:
+        return cell
+    out, used = "", 0
+    for c in cell:
+        cw = 2 if ord(c) > 0x2FFF else 1
+        if used + cw > width - 1:
+            break
+        out += c
+        used += cw
+    return out + "…"
+
+
+_MAX_SUBJECT_WIDTH = 18
+_MAX_ROOM_WIDTH = 8
+
+
+def _timetable_table(slots: list[TimetableSlot]) -> str:
+    """The week as an aligned box-drawing table (sorted by day then start)."""
+    headers = ("Day", "Time", "Subject", "Room")
+    rows = []
+    for slot in slots:
+        subject = slot.subject.name
+        if slot.is_lab:
+            subject += " 🧪"
+        rows.append(
+            [
+                slot.day_of_week.value.title(),
+                f"{slot.start_time.strftime('%H:%M')}-{slot.end_time.strftime('%H:%M')}",
+                _truncate_cell(subject, _MAX_SUBJECT_WIDTH),
+                _truncate_cell(slot.room_number or "—", _MAX_ROOM_WIDTH),
+            ]
+        )
+    widths = [
+        max(_disp_width(header), *(_disp_width(row[i]) for row in rows))
+        for i, header in enumerate(headers)
+    ]
+
+    def rule(left: str, mid: str, right: str) -> str:
+        return left + mid.join("─" * (w + 2) for w in widths) + right
+
+    lines = [
+        rule("┌", "┬", "┐"),
+        "│ " + " │ ".join(_pad_cell(h, w) for h, w in zip(headers, widths)) + " │",
+        rule("├", "┼", "┤"),
+    ]
+    for row in rows:
+        lines.append("│ " + " │ ".join(_pad_cell(c, w) for c, w in zip(row, widths)) + " │")
+    lines.append(rule("└", "┴", "┘"))
+    return "\n".join(lines)
+
+
 def timetable_text(slots: list[TimetableSlot]) -> str:
-    """The full weekly timetable, grouped by day."""
+    """The full weekly timetable as a monospace <pre> table (HTML parse mode).
+
+    Only this message uses parse_mode=HTML in the bot — the <pre> block is
+    the one place a real aligned table survives in Telegram chat. The table
+    body is HTML-escaped so subject/room text can never break the markup.
+    """
     if not slots:
         return "📅 No timetable slots yet. Use /timetable scan to import from a photo, or /timetable edit to add one."
-    lines = ["📅 Timetable:"]
-    current_day: DayOfWeek | None = None
-    for slot in slots:
-        if slot.day_of_week is not current_day:
-            current_day = slot.day_of_week
-            lines.append(current_day.value.title())
-        room = f" @ {slot.room_number}" if slot.room_number else ""
-        lab = " 🧪" if slot.is_lab else ""
-        lines.append(
-            f"  {slot.start_time.strftime('%H:%M')}-{slot.end_time.strftime('%H:%M')} "
-            f"{slot.subject.name}{lab}{room}"
-        )
-    return "\n".join(lines)
+    return "<pre>" + html.escape(_timetable_table(slots)) + "</pre>"
+
+
+def timetable_view_text(
+    slots: list[TimetableSlot], usage: str | None = None
+) -> str:
+    """The full /timetable message: the <pre> table plus the usage hint.
+
+    The whole message is HTML-safe (the table is pre-escaped, the usage
+    hint is escaped here) so the handler can send it with parse_mode=HTML.
+    """
+    text = timetable_text(slots)
+    if usage:
+        text += "\n\n" + html.escape(usage)
+    return text
 
 
 def edit_usage_text() -> str:

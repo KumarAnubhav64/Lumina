@@ -1157,8 +1157,10 @@ async def edit(
             slots = list_slots(db)
             # Render inside the session — slot.subject is a lazy relationship
             # that raises DetachedInstanceError once the session closes.
-            text = messages.timetable_text(slots) + "\n\n" + messages.edit_usage_text()
-        await update.effective_message.reply_text(text)
+            text = messages.timetable_view_text(slots, usage=messages.edit_usage_text())
+        # Only the timetable view uses HTML parse mode — the <pre> block is
+        # what lets a real aligned table render; everything is escaped.
+        await update.effective_message.reply_text(text, parse_mode="HTML")
         return
     if args[0].lower() == "clear":
         with SessionLocal() as db:
