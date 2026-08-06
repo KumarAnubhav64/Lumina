@@ -54,6 +54,7 @@ flowchart TB
         H["handlers.py — commands · callbacks · photos"]
         TR["triggers.py — proactive specs (5-min job loop)"]
         MSG["messages.py — pure text + inline keyboards"]
+        FMT["formatting.py — clean_agent_text · ██ bar charts"]
         FLOWS["scan_flow / calendar_scan_flow<br/>in-memory confirm state"]
     end
 
@@ -82,6 +83,8 @@ flowchart TB
     WEBHOOK --> H
     API --> SVC
     H --> MSG
+    H --> FMT
+    MSG --> FMT
     H --> FLOWS
     TR --> H
     H --> SVC
@@ -263,7 +266,7 @@ erDiagram
 | Layer | Path | Responsibility | Talks to the DB? |
 | --- | --- | --- | --- |
 | API + bot host | `app/` | FastAPI app, `/webhook`, REST endpoints, lifespan (boots bot + webhook); `time.py` renders the `TIMEZONE` wall clock | Opens sessions, delegates to services |
-| Telegram surface | `bot/` | Parse updates, reply, run the trigger loop, in-memory confirm flows | Opens short sessions, delegates to services |
+| Telegram surface | `bot/` | Parse updates, reply, run the trigger loop, in-memory confirm flows; `formatting.py` sanitizes LLM text and renders bar charts | Opens short sessions, delegates to services |
 | Domain services | `services/` | The **only** place business queries live (CRUD, scan, digest, export) | Yes — via SQLAlchemy sessions |
 | Pure logic | `logic/` | Attendance math, gap detection, scheduling, parsers, CSV — no imports of DB/models | **No** — pure functions only |
 | Agents | `agents/` | Phrase explanations/answers over computed facts | **No** — receives strings, returns strings |
@@ -282,3 +285,7 @@ erDiagram
    exhaustively unit-testable.
 6. **All user-facing clocks are `TIMEZONE` wall-clock** (via `app/time.py`)
    — never UTC, never the container's local time.
+7. **Only `/timetable` uses HTML parse mode** — a fully-escaped `<pre>`
+   block; every other message is plain text, so Telegram can never reject
+   or mangle a reply. New HTML messages must follow the same
+   escape-everything rule (`bot/formatting.py`).

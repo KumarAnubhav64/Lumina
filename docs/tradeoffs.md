@@ -107,7 +107,7 @@ personal assistant, wrong for a support bot.
 
 ### 2.5 SQLite in tests, Postgres in prod
 **Trade-off.** Models use portable column types (no Postgres-only types), so
-the 374 tests run against in-memory SQLite — fast and dependency-free. The
+the 669 tests run against in-memory SQLite — fast and dependency-free. The
 gap: SQLite doesn't enforce everything Postgres does, and connection
 semantics differ, so the migration + a scratch-DB `upgrade head` check is
 the guardrail (see the deploy flow).
@@ -274,6 +274,30 @@ slot at (day, start). The overlap check is what keeps the deterministic core
 (which assumes non-overlapping slots, raising otherwise) from seeing
 corrupt input.
 
+### 6.6 Plain-text rendering — one HTML message, escaped to death
+**Trade-off.** Telegram's `parse_mode` (HTML or MarkdownV2) is the only way
+to get bold/code/columns in a chat — but it also *rejects* any message
+containing malformed markup, and the usage strings are full of
+`<day>`-style placeholders that HTML would swallow as tags. So Lumina
+renders **plain text everywhere**, and the LLM outputs (`/ask`,
+`/ask why`, `/inspire`, `/recommend`) are sanitized through
+`bot/formatting.py::clean_agent_text` before sending: headings become
+lines, `-` bullets become `•`, `**bold**`/backticks/links are stripped to
+their text, while idea ids like `#5` and `#tags` survive. The agent
+prompts request plain text too, so the sanitizer is a safety net (applied
+on the bot *and* the `/api/*` surfaces). Percentages in reports, risk
+alerts, syllabus, and the digest render as `█`/`░` bar charts.
+
+The single exception is **`/timetable`**: a box-drawing `<pre>` block sent
+with `parse_mode="HTML"` — the one place real columns survive in a chat.
+Every cell *and* the usage hint below are `html.escape`d, and padding is
+display-width-aware (emoji/CJK cost 2 cells, variation selectors cost 0)
+so the 🧪 lab marker can't misalign the grid; over-long subjects truncate
+with `…`. Cost: one special-cased message — any future HTML message must
+follow the same escape-everything rule — and columns are kept compact
+because a wide `<pre>` table wraps on narrow phone screens and reads
+slower than the plain list it replaced.
+
 ---
 
 ## 7. Deployment & ops (Render free)
@@ -328,7 +352,7 @@ thin wrapper over a tested service.
 
 ## 9. Testing
 
-### 9.1 374 tests, pure logic tested directly
+### 9.1 669 tests, pure logic tested directly
 **Trade-off / optimization.** Pure functions get exhaustive edge-case tests
 (scheduling, gap math, parsers); services get SQLite-backed integration
 tests; the LLM is never called in tests (injectable fakes for both the Groq
@@ -348,7 +372,7 @@ idempotency catches schema drift before it reaches users.
 
 ### 9.4 CI enforces the numbers the README quotes
 GitHub Actions runs the suite on every push with a `--cov-fail-under=80`
-gate, so "374 tests · 86% coverage" is a claim the repo must re-earn — the
+gate, so "669 tests · 87% coverage" is a claim the repo must re-earn — the
 CI badge is live, the number is enforced, not asserted.
 
 ---

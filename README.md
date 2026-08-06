@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/KumarAnubhav64/Lumina/actions"><img src="https://img.shields.io/github/actions/workflow/status/KumarAnubhav64/Lumina/tests.yml?label=CI&logo=github" alt="CI"></a>
-  <img src="https://img.shields.io/badge/coverage-86%25-2ea44f" alt="86% test coverage">
+  <img src="https://img.shields.io/badge/coverage-87%25-2ea44f" alt="87% test coverage">
   <img src="https://img.shields.io/badge/cost-%240%2Fmo-brightgreen" alt="runs on free tiers">
 </p>
 
@@ -75,7 +75,7 @@ services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (625 tests · 86% coverage · CI on every push)
+tests/        pytest suite (669 tests · 87% coverage · CI on every push)
 docs/         engineering trade-offs (tradeoffs.md) + architecture & diagrams (architecture.md)
 ```
 
@@ -388,6 +388,41 @@ DSA       40  36  90.0%  🟢 SAFE      8   0  skip 1 -> 0
 Networks  40  20  50.0%  🔴 CRITICAL  0  40  skip 1 -> 43
 Gaps: 10:00-11:00 (60 min) before DSA | 12:00-14:00 (120 min) before Networks
 ```
+
+### Message formatting — the chat reads clean (ADHD-first)
+
+Everything Lumina sends is **plain, scannable text** — never raw markdown
+syntax. Three rules live in `bot/formatting.py`:
+
+- **LLM output is sanitized.** `/ask`, `/ask why`, `/inspire`, and
+  `/recommend` answers pass through `clean_agent_text()` before sending:
+  `## Headers` become plain lines, `- bullets` become `• bullets`, and
+  `**bold**`, `` `code` ``, and `[links](url)` are stripped to their text.
+  Idea ids like `#5` and `#tags` are **kept** — they're not headings. The
+  agent prompts also ask for plain text in the first place, so the
+  sanitizer is a safety net, not a crutch (it's applied on both the bot
+  and the `/api/*` surfaces).
+- **Numbers become charts.** Attendance reports, risk alerts, syllabus
+  coverage, and the weekly digest render every percentage as a one-glance
+  bar: `78%` → `████████░░`.
+- **`/timetable` is a real table.** The *one* message that uses Telegram
+  HTML parse mode: the week renders as an aligned monospace `<pre>` grid —
+  the only place actual columns survive in a Telegram chat:
+
+  ```
+  ┌───────────┬─────────────┬──────────────┬───────┐
+  │ Day       │ Time        │ Subject      │ Room  │
+  ├───────────┼─────────────┼──────────────┼───────┤
+  │ Monday    │ 09:00-09:55 │ DBMS 🧪      │ R-101 │
+  │ Wednesday │ 09:00-09:55 │ DBMS         │ R-105 │
+  └───────────┴─────────────┴──────────────┴───────┘
+  ```
+
+  Every cell is HTML-escaped (a subject named `C & C++` can't break the
+  markup — the usage hint below the table is escaped too), padding is
+  display-width-aware so the 🧪 emoji never knocks a column out of line,
+  and over-long subjects truncate with `…`. See `docs/tradeoffs.md` §6.6
+  for why this is the only HTML message in the whole bot.
 
 ## Timezone
 
