@@ -33,6 +33,8 @@ SYSTEM_PROMPT = (
     "one short enough to capture in a single message.\n"
     "- If a TAG is given: chunk only the ideas carrying that tag (the list is "
     "already filtered — treat it as the whole set).\n"
+    "- Ideas may carry a folder path (Obsidian-style, e.g. 'projects/app-ideas'); "
+    "use it as grouping context, never invent folder names.\n"
     "- If neither is given, say so and invite a topic.\n"
     "- Never moralize, never judge, never shame."
     "- Reply as short markdown with two sections when relevant: "
@@ -73,13 +75,14 @@ def _preview(content: str, width: int = 50) -> str:
 
 
 def render_ideas(ideas: list[Idea]) -> str:
-    """The idea list the LLM is allowed to see (ids, tags, previews)."""
+    """The idea list the LLM is allowed to see (ids, tags, folder, previews)."""
     if not ideas:
         return ""
     lines = []
     for i in ideas:
         tags = f" [{', '.join(i.tags)}]" if (i.tags or []) else ""
-        lines.append(f"#{i.id} {i.status}{tags}: {_preview(i.content)}")
+        folder = f" · {i.folder}" if (i.folder or "") else ""
+        lines.append(f"#{i.id} {i.status}{tags}{folder}: {_preview(i.content)}")
     return "\n".join(lines)
 
 

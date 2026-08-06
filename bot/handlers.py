@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 from agents.assistant import answer_question
 from agents.explainer import explain_attendance
 from agents.inspire import inspire as inspire_ideas
+from agents.recommender import recommend as recommend_agent
 from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
@@ -23,8 +24,12 @@ from app.time import today as local_today
 from bot import calendar_scan_flow, idea_flow, messages, scan_flow
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
+from logic.folders import build_tree, is_inside, normalize_folder
 from logic.gaps import current_class, current_gap, find_gaps, next_class
+from logic.recommend import recommend as recommend_commands
+from logic.recommend import situation_text
 from logic.tags import normalize_tag
+from logic.vault import VAULT_ZIP_NAME, build_vault_zip
 from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject
 from models.idea import Idea
 from services.activity_service import (
@@ -42,15 +47,19 @@ from services.digest_service import build_weekly_digest
 from services.exam_service import add_exam, list_exams, remove_exam
 from services.export_service import attendance_csv_text
 from services.idea_service import (
+    count_inbox_open,
     count_open,
     create_idea,
     delete_idea,
+    folder_summary,
     get_idea,
     list_ideas,
+    set_folder,
     set_tags,
     toggle_idea,
     update_idea,
 )
+from services.recommend_service import build_situation
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
 from services.timetable_edit_service import clear_timetable, delete_slot, list_slots, upsert_slot
 from services.timetable_service import (
@@ -107,6 +116,22 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             entries, find_gaps(slots), now, in_class, gap, upcoming, plan, exams, open_ideas
         )
     )
+
+
+async def recommend(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The agentic /recommend: the best command for right now.
+
+    Deterministic core (logic.recommend) ranks the candidates from the
+    computed situation; the LLM (agents.recommender) phrases the pick, or a
+    template without GROQ_API_KEY. Recommends only — never acts.
+    """
+    if not await _authorized(update):
+        return
+    with SessionLocal() as db:
+        situation = build_situation(db, update.effective_chat.id, silent=silent_mode(db))
+    suggestions = recommend_commands(situation)
+    text = await recommend_agent(situation_text(situation), suggestions[:4])
+    await update.effective_message.reply_text(text)
 
 
 async def silent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -397,6 +422,7 @@ def _idea_snapshot(rows: list[Idea]) -> list[Idea]:
             content=i.content,
             photo_file_id=i.photo_file_id,
             tags=list(i.tags or []),
+            folder=i.folder or "",
             status=i.status,
             created_at=i.created_at,
         )
@@ -471,6 +497,25 @@ async def idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.effective_message.reply_text(messages.idea_not_found_text(int(first)))
             return
         await _send_idea(update.effective_message, snapshot)
+        return
+
+    if first in ("folder", "move"):
+        # /idea folder <id> [<path...>] — file an idea (no path = Inbox).
+        # The rest of the args join into the folder path, so spaces are fine:
+        # '/idea folder 5 study notes' → folder 'study notes'.
+        if len(args) < 2 or not args[1].isdigit():
+            await update.effective_message.reply_text(messages.idea_usage_text())
+            return
+        idea_id = int(args[1])
+        path = " ".join(args[2:]).strip() if args[2:] else ""
+        with SessionLocal() as db:
+            moved = set_folder(db, chat_id, idea_id, path or None)
+            if moved is not None:
+                folder = moved.folder  # snapshot inside the session
+        if moved is None:
+            await update.effective_message.reply_text(messages.idea_not_found_text(idea_id))
+            return
+        await update.effective_message.reply_text(messages.idea_moved_text(idea_id, folder))
         return
 
     if first in ("view", "edit", "done", "del", "delete", "tag"):
@@ -554,16 +599,74 @@ async def idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def ideas(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """List the brain — open ideas first, then done. /ideas <#tag> filters."""
+    """The brain's explorer — Obsidian-style, tree first.
+
+    /ideas            → folder tree (Inbox + nested folders with open counts);
+                       falls back to the flat inbox list when nothing is
+                       filed yet, so a new user still sees their ideas.
+    /ideas <folder>   → one folder's ideas (extra args join the path, so
+                       '/ideas study notes' opens 'study notes').
+    /ideas <#tag>     → ideas carrying that tag (must be the whole command).
+    """
     if not await _authorized(update):
         return
-    if len(context.args or []) > 1:
-        await update.effective_message.reply_text(messages.idea_usage_text())
+    args = list(context.args or [])
+    chat_id = update.effective_chat.id
+    if args and args[0].startswith("#"):
+        # Tag filter — a tag is the whole command; extra words are ambiguous.
+        if len(args) > 1:
+            await update.effective_message.reply_text(messages.idea_usage_text())
+            return
+        tag = normalize_tag(args[0])
+        if tag is None:
+            await update.effective_message.reply_text(messages.idea_usage_text())
+            return
+        with SessionLocal() as db:
+            rows = _idea_snapshot(list_ideas(db, chat_id, tag=tag))
+        await update.effective_message.reply_text(messages.ideas_list_text(rows, tag=tag))
         return
-    tag = normalize_tag(context.args[0]) if context.args else None
+    if args:
+        raw = " ".join(args).strip()
+        # 'inbox' is the root of the vault (folder == "") — the one path the
+        # tree can't open. Special-cased so Inbox ideas never become
+        # unreachable once folders exist.
+        if raw.lower() == "inbox":
+            with SessionLocal() as db:
+                rows = _idea_snapshot(list_ideas(db, chat_id, folder=""))
+            await update.effective_message.reply_text(
+                messages.ideas_list_text(rows, folder="Inbox")
+            )
+            return
+        # Folder filter — the remaining args are the folder path (spaces ok).
+        folder = normalize_folder(raw)
+        if folder is None:
+            await update.effective_message.reply_text(messages.idea_usage_text())
+            return
+        subfolders: list[str] = []
+        with SessionLocal() as db:
+            rows = _idea_snapshot(list_ideas(db, chat_id, folder=folder))
+            if not rows:
+                # Suggest the nested folders below, so a parent tap isn't a dead end.
+                subfolders = [
+                    path
+                    for path in folder_summary(db, chat_id)
+                    if path != folder and is_inside(path, folder)
+                ]
+        await update.effective_message.reply_text(
+            messages.ideas_list_text(rows, folder=folder, subfolders=subfolders)
+        )
+        return
+    # No arguments: the tree. When nothing is filed yet, the tree is just
+    # an empty Inbox — show the flat list instead (lower friction).
     with SessionLocal() as db:
-        rows = _idea_snapshot(list_ideas(db, update.effective_chat.id, tag=tag))
-    await update.effective_message.reply_text(messages.ideas_list_text(rows, tag=tag))
+        summary = folder_summary(db, chat_id)
+        if summary:
+            inbox_open = count_inbox_open(db, chat_id)
+            text = messages.folder_tree_text(build_tree(summary), inbox_open)
+        else:
+            rows = _idea_snapshot(list_ideas(db, chat_id))
+            text = messages.ideas_list_text(rows)
+    await update.effective_message.reply_text(text)
 
 
 async def docs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -579,6 +682,24 @@ async def docs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_document(
         document=InputFile(io.BytesIO(markdown.encode("utf-8")), filename="brain_plan.md"),
         caption="📄 Your ideas as a markdown plan",
+    )
+
+
+async def vault(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Export the brain as an Obsidian vault — a ZIP of .md notes, one per
+    idea at its folder path, with frontmatter and [[wiki-links]] (/vault).
+    """
+    if not await _authorized(update):
+        return
+    with SessionLocal() as db:
+        rows = _idea_snapshot(list_ideas(db, update.effective_chat.id))
+    if not rows:
+        await update.effective_message.reply_text(messages.vault_empty_text())
+        return
+    data = build_vault_zip(rows, generated_at=local_now().strftime("%Y-%m-%d %H:%M"))
+    await update.effective_message.reply_document(
+        document=InputFile(io.BytesIO(data), filename=VAULT_ZIP_NAME),
+        caption="🗂 Your ideas as an Obsidian vault — unzip, then open the folder as a vault",
     )
 
 

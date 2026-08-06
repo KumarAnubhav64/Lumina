@@ -355,6 +355,44 @@ class TestDigest:
         assert "Weekly digest" in u.effective_message.sent_text
 
 
+class TestRecommend:
+    def _add(self, text):
+        run(handlers.idea(make_update(), FakeContext(text.split())))
+
+    def test_recommend_passes_situation_and_suggestions(self, db, monkeypatch):
+        captured = {}
+
+        async def fake_recommend(situation, suggestions, **kwargs):
+            captured["situation"] = situation
+            captured["commands"] = [s.command for s in suggestions]
+            return "phrased"
+
+        monkeypatch.setattr(handlers, "recommend_agent", fake_recommend)
+        self._add("learn SQL")
+        u = make_update()
+        run(handlers.recommend(u, FakeContext()))
+        assert "/scan" in captured["commands"]  # no timetable yet
+        assert "/inspire" in captured["commands"]  # free + an open idea
+        assert "IDEAS" in captured["situation"]
+        assert u.effective_message.sent_text == "phrased"
+
+    def test_recommend_template_without_key(self, db, monkeypatch):
+        monkeypatch.setattr(settings, "GROQ_API_KEY", None)
+        self._add("learn SQL")
+        u = make_update()
+        run(handlers.recommend(u, FakeContext()))
+        text = u.effective_message.sent_text
+        assert "🧭" in text
+        assert "/scan" in text and "/status" in text
+        assert "/recommend re-asks" in text
+
+    def test_recommend_empty_brain(self, db, monkeypatch):
+        monkeypatch.setattr(settings, "GROQ_API_KEY", None)
+        u = make_update()
+        run(handlers.recommend(u, FakeContext()))
+        assert "/status" in u.effective_message.sent_text
+
+
 class TestCallbacks:
     def test_log_callback(self, db):
         with db() as session:
@@ -547,6 +585,29 @@ class TestIdeas:
         run(handlers.docs(u, FakeContext()))
         assert "No ideas yet" in u.effective_message.sent_text
 
+    def test_vault_empty(self, db):
+        u = make_update()
+        run(handlers.vault(u, FakeContext()))
+        assert "No ideas yet" in u.effective_message.sent_text
+
+    def test_vault_sends_obsidian_zip(self, db):
+        import io
+        import zipfile
+
+        self._add("build a bot #project")
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "projects"])))
+        u = make_update()
+        run(handlers.vault(u, FakeContext()))
+        doc = u.effective_message.sent_document
+        assert doc is not None
+        assert doc.filename == "brain_vault.zip"
+        with zipfile.ZipFile(io.BytesIO(doc.input_file_content)) as zf:
+            names = zf.namelist()
+            assert "README.md" in names
+            # The #project hashtag stays in the note title/slug.
+            assert "projects/1-build-a-bot-project.md" in names
+            assert "status: open" in zf.read("projects/1-build-a-bot-project.md").decode()
+
     def test_docs_sends_markdown_document(self, db):
         self._add("build a bot #project")
         u = make_update()
@@ -568,6 +629,105 @@ class TestIdeas:
         u = make_update()
         run(handlers.ideas(u, FakeContext(["#a", "b"])))
         assert "Usage:" in u.effective_message.sent_text
+
+    def test_ideas_tree_when_folders_exist(self, db):
+        self._add("inbox thought")  # idea 1 stays in the Inbox
+        self._add("filed thought")  # idea 2 gets filed
+        run(handlers.idea(make_update(), FakeContext(["folder", "2", "projects/app-ideas"])))
+        u2 = make_update()
+        run(handlers.ideas(u2, FakeContext()))
+        assert "folder tree" in u2.effective_message.sent_text
+        assert "📁 Inbox · 1 open" in u2.effective_message.sent_text
+        assert "projects · 1 open" in u2.effective_message.sent_text
+        assert "app-ideas · 1 open" in u2.effective_message.sent_text
+
+    def test_ideas_stays_flat_list_when_nothing_filed(self, db):
+        # The tree is an empty Inbox until something is filed — showing the
+        # flat list keeps a fresh brain low-friction.
+        self._add("first idea")
+        u = make_update()
+        run(handlers.ideas(u, FakeContext()))
+        assert "🧠 Brain · 1 open" in u.effective_message.sent_text
+        assert "#1 first idea" in u.effective_message.sent_text
+        assert "folder tree" not in u.effective_message.sent_text
+
+    def test_ideas_opens_folder(self, db):
+        self._add("pomodoro plan")
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "projects"])))
+        self._add("inbox thought")
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["projects"])))
+        assert "🧠 Brain — projects" in u.effective_message.sent_text
+        assert "pomodoro plan" in u.effective_message.sent_text
+        assert "inbox thought" not in u.effective_message.sent_text
+
+    def test_ideas_folder_with_spaces_in_name(self, db):
+        self._add("revision plan")
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "study", "notes"])))
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["study", "notes"])))
+        assert "revision plan" in u.effective_message.sent_text
+
+    def test_ideas_empty_folder_suggests_subfolders(self, db):
+        self._add("nested")
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "projects/app-ideas"])))
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["projects"])))
+        assert "No ideas in 'projects'" in u.effective_message.sent_text
+        assert "/ideas projects/app-ideas" in u.effective_message.sent_text
+
+    def test_ideas_inbox_opens_root_even_with_folders(self, db):
+        # Once a folder exists, the tree replaces the flat list — 'inbox'
+        # must still open the unfiled ideas (folder == "").
+        self._add("root idea")
+        self._add("filed away idea")
+        run(handlers.idea(make_update(), FakeContext(["folder", "2", "projects"])))
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["inbox"])))
+        assert "🧠 Brain — Inbox" in u.effective_message.sent_text
+        assert "root idea" in u.effective_message.sent_text
+        assert "filed away idea" not in u.effective_message.sent_text
+
+    def test_ideas_inbox_empty(self, db):
+        self._add("filed away idea")
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "projects"])))
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["inbox"])))
+        assert "No ideas in 'Inbox'" in u.effective_message.sent_text
+
+    def test_idea_folder_command_moves(self, db):
+        self._add("whiteboard idea")
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["folder", "1", "Projects/App"])))
+        assert "filed under projects/app" in u.effective_message.sent_text
+        with db() as session:
+            assert session.query(idea.Idea).first().folder == "projects/app"
+
+    def test_idea_move_command_to_inbox(self, db):
+        self._add("whiteboard idea")
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "projects"])))
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["move", "1"])))
+        assert "moved back to Inbox" in u.effective_message.sent_text
+        with db() as session:
+            assert session.query(idea.Idea).first().folder == ""
+
+    def test_idea_folder_missing_idea(self, db):
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["folder", "99", "projects"])))
+        assert "No idea #99" in u.effective_message.sent_text
+
+    def test_idea_folder_missing_id_shows_usage(self, db):
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["folder"])))
+        assert "Usage:" in u.effective_message.sent_text
+
+    def test_idea_view_shows_folder(self, db):
+        self._add("filed thought")
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "projects"])))
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["1"])))
+        assert "📁 projects" in u.effective_message.sent_text
 
     def test_inspire_template_without_key(self, db, monkeypatch):
         monkeypatch.setattr(settings, "GROQ_API_KEY", None)

@@ -10,11 +10,14 @@ import pytest
 from services.idea_service import (
     DONE,
     OPEN,
+    count_inbox_open,
     count_open,
     create_idea,
     delete_idea,
+    folder_summary,
     get_idea,
     list_ideas,
+    set_folder,
     set_tags,
     toggle_idea,
     update_idea,
@@ -152,6 +155,81 @@ class TestTags:
         toggle_idea(db, 1, idea.id)
         assert count_open(db, 1) == 1
         assert count_open(db, 2) == 0
+
+
+class TestFolders:
+    def test_create_with_folder(self, db):
+        idea = create_idea(db, 1, "a", folder="Projects / App-Ideas")
+        assert idea.folder == "projects/app-ideas"
+
+    def test_create_without_folder_is_inbox(self, db):
+        idea = create_idea(db, 1, "a")
+        assert idea.folder == ""
+
+    def test_set_folder_normalizes_and_moves(self, db):
+        idea = create_idea(db, 1, "a")
+        moved = set_folder(db, 1, idea.id, "Study/DBMS")
+        assert moved.folder == "study/dbms"
+
+    def test_set_folder_empty_returns_to_inbox(self, db):
+        idea = create_idea(db, 1, "a", folder="projects")
+        set_folder(db, 1, idea.id, "")
+        assert get_idea(db, 1, idea.id).folder == ""
+
+    def test_set_folder_missing_returns_none(self, db):
+        assert set_folder(db, 1, 999, "x") is None
+
+    def test_list_filters_by_folder_exactly(self, db):
+        create_idea(db, 1, "inbox idea")
+        create_idea(db, 1, "filed idea", folder="projects")
+        create_idea(db, 1, "nested idea", folder="projects/app-ideas")
+        assert [i.content for i in list_ideas(db, 1, folder="projects")] == ["filed idea"]
+        assert [i.content for i in list_ideas(db, 1, folder="projects/app-ideas")] == [
+            "nested idea"
+        ]
+
+    def test_list_inbox_filter(self, db):
+        create_idea(db, 1, "inbox idea")
+        create_idea(db, 1, "filed idea", folder="projects")
+        assert [i.content for i in list_ideas(db, 1, folder="")] == ["inbox idea"]
+
+    def test_folder_filter_normalizes(self, db):
+        create_idea(db, 1, "filed", folder="Projects/App")
+        assert [i.content for i in list_ideas(db, 1, folder="projects/app")] == ["filed"]
+
+    def test_folder_filter_is_scoped_to_chat(self, db):
+        create_idea(db, 1, "mine", folder="projects")
+        create_idea(db, 2, "theirs", folder="projects")
+        assert [i.content for i in list_ideas(db, 1, folder="projects")] == ["mine"]
+
+    def test_folder_summary_counts_open_and_done(self, db):
+        done = create_idea(db, 1, "finished", folder="projects")
+        toggle_idea(db, 1, done.id)
+        create_idea(db, 1, "fresh", folder="projects")
+        create_idea(db, 1, "nested", folder="projects/app-ideas")
+        create_idea(db, 1, "unfiled")
+        assert folder_summary(db, 1) == {
+            "projects": (1, 1),
+            "projects/app-ideas": (1, 0),
+        }
+
+    def test_folder_summary_sorted_and_chat_scoped(self, db):
+        create_idea(db, 2, "theirs", folder="zzz")
+        create_idea(db, 1, "mine", folder="aaa")
+        assert folder_summary(db, 1) == {"aaa": (1, 0)}
+
+    def test_count_inbox_open(self, db):
+        create_idea(db, 1, "open inbox")
+        done = create_idea(db, 1, "done inbox")
+        toggle_idea(db, 1, done.id)
+        create_idea(db, 1, "filed", folder="projects")
+        assert count_inbox_open(db, 1) == 1
+        assert count_inbox_open(db, 2) == 0
+
+    def test_content_edit_keeps_folder(self, db):
+        idea = create_idea(db, 1, "a", folder="projects")
+        updated = update_idea(db, 1, idea.id, content="b")
+        assert updated.folder == "projects"
 
 
 class TestUpdate:

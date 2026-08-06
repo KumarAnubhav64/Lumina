@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
+from logic.folders import normalize_folder
 from logic.tags import extract_tags, normalize_tag, normalize_tags
 from models.idea import Idea
 
@@ -24,13 +25,15 @@ def list_ideas(
     chat_id: int,
     status: str | None = None,
     tag: str | None = None,
+    folder: str | None = None,
 ) -> list[Idea]:
     """A chat's ideas: open first, then newest-first.
 
     `status` filters to open or done only (no filtering when omitted);
-    `tag` keeps only ideas carrying that tag. The tag filter runs in Python
-    after the SQL sort (single-user MVP — idea counts are small), so it
-    works identically on SQLite and Postgres JSON columns.
+    `tag` keeps only ideas carrying that tag; `folder` keeps only ideas
+    filed exactly there ('' = Inbox). The Python-side filters run after the
+    SQL sort (single-user MVP — idea counts are small), so they work
+    identically on SQLite and Postgres JSON/string columns.
     """
     query = db.query(Idea).filter(Idea.chat_id == chat_id)
     if status in (OPEN, DONE):
@@ -42,7 +45,40 @@ def list_ideas(
     if tag:
         wanted = normalize_tag(tag)
         rows = [r for r in rows if wanted and wanted in (r.tags or [])]
+    if folder is not None:
+        wanted = normalize_folder(folder) or ""
+        rows = [r for r in rows if (r.folder or "") == wanted]
     return rows
+
+
+def folder_summary(db: Session, chat_id: int) -> dict[str, tuple[int, int]]:
+    """{folder path: (open, done)} for every non-Inbox folder, sorted.
+
+    Folders exist because ideas are filed in them (Obsidian's model) — an
+    empty dict means nothing is filed yet, so /ideas falls back to the flat
+    inbox list.
+    """
+    rows = db.query(Idea).filter(Idea.chat_id == chat_id).all()
+    out: dict[str, tuple[int, int]] = {}
+    for row in rows:
+        folder = row.folder or ""
+        if not folder:
+            continue
+        open_count, done_count = out.get(folder, (0, 0))
+        if row.status == OPEN:
+            out[folder] = (open_count + 1, done_count)
+        else:
+            out[folder] = (open_count, done_count + 1)
+    return dict(sorted(out.items()))
+
+
+def count_inbox_open(db: Session, chat_id: int) -> int:
+    """Open ideas still in the Inbox (the /ideas tree's root line)."""
+    return (
+        db.query(Idea)
+        .filter(Idea.chat_id == chat_id, Idea.status == OPEN, Idea.folder == "")
+        .count()
+    )
 
 
 def get_idea(db: Session, chat_id: int, idea_id: int) -> Idea | None:
@@ -54,9 +90,11 @@ def create_idea(
     chat_id: int,
     content: str,
     photo_file_id: str | None = None,
+    folder: str | None = None,
 ) -> Idea:
     """Save an idea; tags are auto-extracted from #hashtags in the content.
 
+    `folder` files the idea under a nested path ('' / None = Inbox).
     Raises ValueError if both text and photo are missing.
     """
     cleaned = content.strip()
@@ -67,9 +105,24 @@ def create_idea(
         content=cleaned,
         photo_file_id=photo_file_id or None,
         tags=list(extract_tags(cleaned)),
+        folder=normalize_folder(folder) or "",
         status=OPEN,
     )
     db.add(idea)
+    db.commit()
+    return idea
+
+
+def set_folder(db: Session, chat_id: int, idea_id: int, folder: str | None) -> Idea | None:
+    """File an idea under a folder path (None / '' sends it back to Inbox).
+
+    The path is normalized ('Projects / App' → 'projects/app'); returns
+    None if the idea doesn't exist.
+    """
+    idea = get_idea(db, chat_id, idea_id)
+    if idea is None:
+        return None
+    idea.folder = normalize_folder(folder) or ""
     db.commit()
     return idea
 

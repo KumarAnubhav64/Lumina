@@ -323,6 +323,10 @@ class TestDayStatusText:
         text = messages.day_status_text([], [], time(10, 0), None, None, None, open_ideas=0)
         assert "open idea" not in text
 
+    def test_status_always_hints_recommend(self):
+        text = messages.day_status_text([], [], time(10, 0), None, None, None)
+        assert "/recommend" in text
+
 
 class TestIdeaMessages:
     def test_welcome_lists_idea_commands(self):
@@ -442,6 +446,55 @@ class TestIdeaMessages:
         assert "/docs" in messages.idea_usage_text()
         assert "never automatically" in messages.idea_usage_text()
 
+    def test_usage_mentions_folders(self):
+        assert "/idea folder <id> <path>" in messages.idea_usage_text()
+        assert "/ideas <folder>" in messages.idea_usage_text()
+        assert "Obsidian" in messages.idea_usage_text()
+
+    def test_folder_tree_text(self):
+        tree = [("projects", 3, 1, [("app-ideas", 2, 0, [])]), ("study", 1, 0, [])]
+        text = messages.folder_tree_text(tree, inbox_open=4)
+        assert "folder tree" in text
+        assert "📁 Inbox · 4 open" in text
+        assert "📂 projects · 3 open (1 done)" in text
+        assert "app-ideas · 2 open" in text
+        assert "study · 1 open" in text
+        assert "/idea folder <id> <path>" in text
+        assert "/ideas inbox" in text  # the root must stay openable
+
+    def test_moved_text(self):
+        assert "filed under projects/app" in messages.idea_moved_text(1, "projects/app")
+        assert "back to Inbox" in messages.idea_moved_text(1, "")
+
+    def test_list_folder_header(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        idea = Idea(
+            id=1, chat_id=1, content="x", status="open",
+            folder="projects/app-ideas", created_at=datetime(2026, 8, 3),
+        )
+        text = messages.ideas_list_text([idea], folder="projects/app-ideas")
+        assert "Brain — projects/app-ideas" in text
+
+    def test_list_empty_for_folder_with_subfolder_hint(self):
+        text = messages.ideas_list_text([], folder="projects", subfolders=["projects/app-ideas"])
+        assert "No ideas in 'projects'" in text
+        assert "/ideas projects/app-ideas" in text
+
+    def test_view_shows_folder(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        idea = Idea(
+            id=5, chat_id=1, content="plan", status="open",
+            folder="projects/app-ideas", created_at=datetime(2026, 8, 3),
+        )
+        text = messages.idea_view_text(idea)
+        assert "📁 projects/app-ideas" in text
+
     def test_inspire_usage_mentions_tag(self):
         assert "/inspire <#tag>" in messages.inspire_usage_text()
 
@@ -464,9 +517,36 @@ class TestIdeaMessages:
         assert "# 🧠 Lumina Brain" in text
         assert "**Open:** 1 · **Done:** 1" in text
         assert "Generated: 2026-08-06 10:00" in text
-        assert "## Open ideas" in text and "## Done" in text
+        assert "## Inbox" in text
         assert "tags: #project" in text
         assert "build a bot" in text and "done thing" in text
+        # done ideas carry a meta marker
+        assert "; done" in text
+
+    def test_docs_markdown_groups_by_folder(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        ideas = [
+            Idea(
+                id=1, chat_id=1, content="inbox note", status="open",
+                created_at=datetime(2026, 8, 3),
+            ),
+            Idea(
+                id=2, chat_id=1, content="filed note", status="open",
+                folder="projects/app-ideas", created_at=datetime(2026, 8, 3),
+            ),
+            Idea(
+                id=3, chat_id=1, content="study note", status="done",
+                folder="study", created_at=datetime(2026, 8, 4),
+            ),
+        ]
+        text = messages.ideas_docs_markdown(ideas)
+        # Inbox first, then folders alphabetically.
+        assert text.index("## Inbox") < text.index("## projects")
+        assert text.index("## projects") < text.index("## study")
+        assert "filed note" in text and "study note" in text
 
     def test_photo_instructions(self):
         assert "Send me the photo" in messages.idea_photo_instructions_text()

@@ -36,6 +36,7 @@ WELCOME_TEXT = (
     "Commands:\n"
     "/report — attendance risk report\n"
     "/status — today's classes, gaps, exams, and right-now status\n"
+    "/recommend — I'll suggest the best command for right now\n"
     "/edit — fix a single timetable slot without re-scanning\n"
     "/silent on|off — pause or resume proactive nudges\n"
     "/scan — import your weekly timetable from a photo\n"
@@ -48,10 +49,13 @@ WELCOME_TEXT = (
     "/activities — today's plan\n"
     "/export — attendance history as CSV\n"
     "/digest — weekly digest\n"
-    "/ideas — your idea inbox (save with /idea, never automatic)\n"
+    "/ideas — folder tree of your brain (save with /idea, never automatic)\n"
+    "/ideas <folder|#tag> — open one folder, or filter by tag\n"
     "/idea <text> — save an idea · /idea photo — save the next photo\n"
+    "/idea folder <id> <path> — file an idea (no path = Inbox)\n"
     "/inspire — turn ideas into tiny steps, or brainstorm a topic\n"
-    "/docs — export your ideas as a markdown plan\n\n"
+    "/docs — export your ideas as a markdown plan\n"
+    "/vault — download your ideas as an Obsidian vault (ZIP)\n\n"
     "I'll nudge you after classes to log attendance (one tap), suggest "
     "what to do in free gaps, and warn you before attendance risk becomes a problem."
 )
@@ -332,6 +336,8 @@ def day_status_text(
     if open_ideas:
         lines.append("")
         lines.append(f"🧠 {open_ideas} open idea{'s' if open_ideas != 1 else ''} — /ideas to view, /inspire to brainstorm.")
+    lines.append("")
+    lines.append("🧭 /recommend — I'll suggest the best command for right now.")
     return "\n".join(lines)
 
 
@@ -380,16 +386,32 @@ def idea_saved_markup(idea_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def ideas_list_text(ideas: list[Idea], tag: str | None = None) -> str:
+def ideas_list_text(
+    ideas: list[Idea],
+    folder: str | None = None,
+    tag: str | None = None,
+    subfolders: list[str] | None = None,
+) -> str:
+    """One folder's (or a tag's, or all) ideas, open first."""
     if not ideas:
         if tag:
             return f"🧠 No ideas tagged #{tag}. Add #hashtags to your ideas to group them."
+        if folder:
+            base = f"🧠 No ideas in '{folder}' yet — /ideas shows your folders."
+            if subfolders:
+                base += " Nested below: " + " · ".join(f"/ideas {s}" for s in subfolders) + "."
+            return base
         return (
             "🧠 No ideas yet. Save one with /idea <text> (or /idea photo) — "
             "or /inspire <topic> to brainstorm."
         )
     open_count = sum(1 for i in ideas if i.status == OPEN)
-    header = f"🧠 Brain — #{tag}" if tag else "🧠 Brain"
+    if tag:
+        header = f"🧠 Brain — #{tag}"
+    elif folder:
+        header = f"🧠 Brain — {folder}"
+    else:
+        header = "🧠 Brain"
     lines = [f"{header} · {open_count} open, {len(ideas) - open_count} done"]
     for idea in ideas:
         photo = " 🖼" if idea.photo_file_id else ""
@@ -401,9 +423,45 @@ def ideas_list_text(ideas: list[Idea], tag: str | None = None) -> str:
     lines.append("")
     lines.append(
         "Actions: /idea <id> · /idea edit <id> <text> · /idea tag <id> #a #b · "
-        "/idea done <id> · /idea del <id> · /ideas <#tag> to filter"
+        "/idea done <id> · /idea del <id> · /ideas for the tree · "
+        "/idea folder <id> <path> to file"
     )
     return "\n".join(lines)
+
+
+def folder_tree_text(tree, inbox_open: int) -> str:
+    """The Obsidian-style explorer: Inbox root, then nested folders with
+    rolled-up open counts (/ideas with no arguments).
+
+    `tree` is the nested (name, open, done, children) structure from
+    logic.folders.build_tree.
+    """
+    lines = ["🧠 Brain — folder tree"]
+    lines.append(f"📁 Inbox · {inbox_open} open")
+
+    def _render(nodes, depth: int) -> None:
+        for name, open_count, done_count, kids in nodes:
+            count = f"{open_count} open" + (f" ({done_count} done)" if done_count else "")
+            if depth == 0:
+                lines.append(f"📂 {name} · {count}")
+            else:
+                lines.append(f"  {'  ' * (depth - 1)}└─ {name} · {count}")
+            _render(kids, depth + 1)
+
+    _render(tree, 0)
+    lines.append("")
+    lines.append(
+        "Open: /ideas inbox or /ideas <folder> · "
+        "File: /idea folder <id> <path> · Tags: /ideas <#tag>"
+    )
+    return "\n".join(lines)
+
+
+def idea_moved_text(idea_id: int, folder: str) -> str:
+    """Confirmation after /idea folder — empty folder means the Inbox."""
+    if folder:
+        return f"📂 Idea #{idea_id} filed under {folder}."
+    return f"📂 Idea #{idea_id} moved back to Inbox."
 
 
 def idea_view_text(idea: Idea) -> str:
@@ -411,6 +469,8 @@ def idea_view_text(idea: Idea) -> str:
     lines = [
         f"#{idea.id} · {idea.created_at.strftime('%b %d, %Y')} · {_idea_icon(idea.status)} {idea.status}"
     ]
+    if idea.folder:
+        lines.append("📁 " + idea.folder)
     if idea.tags:
         lines.append("🏷 " + " ".join(f"#{t}" for t in idea.tags))
     if idea.photo_file_id:
@@ -426,6 +486,8 @@ def idea_view_caption(idea: Idea) -> str:
     lines = [
         f"#{idea.id} · {idea.created_at.strftime('%b %d, %Y')} · {_idea_icon(idea.status)} {idea.status}"
     ]
+    if idea.folder:
+        lines.append("📁 " + idea.folder)
     if idea.tags:
         lines.append("🏷 " + " ".join(f"#{t}" for t in idea.tags))
     if idea.content:
@@ -484,24 +546,33 @@ def idea_not_found_text(idea_id: int) -> str:
 def idea_usage_text() -> str:
     return (
         "Usage:\n"
-        "/ideas — list your ideas\n"
+        "/ideas — folder tree of your brain\n"
+        "/ideas inbox — the unfiled ideas at the root\n"
+        "/ideas <folder> — open a folder's ideas (e.g. /ideas projects/app-ideas)\n"
         "/ideas <#tag> — list only ideas with that tag\n"
         "/idea <id> — view an idea\n"
         "/idea <text...> — add an idea directly\n"
         "/idea photo — save the next photo you send as an idea\n"
+        "/idea folder <id> <path> — file an idea (no path = back to Inbox)\n"
         "/idea edit <id> <text...> — rewrite an idea\n"
         "/idea tag <id> <#tags...> — set tags (no tags = clear)\n"
         "/idea done <id> — mark open/done\n"
         "/idea del <id> — delete an idea\n"
-        "/docs — export all ideas as a markdown plan\n\n"
+        "/docs — export all ideas as a markdown plan, grouped by folder\n"
+        "/vault — download everything as an Obsidian vault (ZIP of .md notes)\n\n"
         "Tip: #hashtags in your idea text become tags automatically — e.g. "
         "'build a pomodoro bot #project'. Messages are only saved when you "
-        "use a command — never automatically."
+        "use a command — never automatically. Folders work like Obsidian: "
+        "'projects/app-ideas' is a folder inside 'projects'."
     )
 
 
 def docs_empty_text() -> str:
     return "🧠 No ideas yet — nothing to document. Save one with /idea <text>."
+
+
+def vault_empty_text() -> str:
+    return "🧠 No ideas yet — nothing to vault. Save one with /idea <text>."
 
 
 def inspire_usage_text() -> str:
@@ -515,25 +586,34 @@ def inspire_usage_text() -> str:
 
 
 def ideas_docs_markdown(ideas: list[Idea], generated_at: str | None = None) -> str:
-    """Compile the brain into a markdown plan document (/docs)."""
-    open_ideas = [i for i in ideas if i.status == OPEN]
-    done_ideas = [i for i in ideas if i.status != OPEN]
+    """Compile the brain into a markdown plan document (/docs), grouped by
+    folder — the same layout Obsidian shows in its explorer. Inbox first,
+    then folders alphabetically; open ideas before done within each folder.
+    """
+    open_count = sum(1 for i in ideas if i.status == OPEN)
+    done_count = len(ideas) - open_count
     lines = ["# 🧠 Lumina Brain — Ideas & Plan", ""]
-    lines.append(f"**Open:** {len(open_ideas)} · **Done:** {len(done_ideas)}")
+    lines.append(f"**Open:** {open_count} · **Done:** {done_count}")
     if generated_at:
         lines.append(f"*Generated: {generated_at}*")
     lines.append("")
-    for title, group in (("Open ideas", open_ideas), ("Done", done_ideas)):
-        if not group:
-            continue
-        lines.append(f"## {title}")
+    groups: dict[str, list[Idea]] = {}
+    for idea in ideas:
+        groups.setdefault(idea.folder or "", []).append(idea)
+    order = sorted(groups, key=lambda folder: (folder != "", folder))  # Inbox first
+    for folder in order:
+        lines.append(f"## {folder or 'Inbox'}")
         lines.append("")
-        for number, idea in enumerate(group, 1):
+        group = groups[folder]
+        ordered = [i for i in group if i.status == OPEN] + [i for i in group if i.status != OPEN]
+        for number, idea in enumerate(ordered, 1):
             lines.append(f"### {number}. {_idea_preview(idea.content, 80)}")
             meta = [f"id: {idea.id}"]
             if idea.tags:
                 meta.append("tags: " + ", ".join(f"#{t}" for t in idea.tags))
             meta.append(f"created: {idea.created_at.strftime('%Y-%m-%d')}")
+            if idea.status != OPEN:
+                meta.append("done")
             lines.append(f"*{'; '.join(meta)}*")
             if idea.photo_file_id:
                 lines.append("")

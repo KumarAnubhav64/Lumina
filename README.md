@@ -38,7 +38,7 @@ scrolling for the practical, current guide.
 | **Slice H** — daily activity goals (`/add DSA 4h`), scheduled deterministically into free gaps | ✅ |
 | **Slice I** — habit negotiation: minimum-viable-effort floors (`/add DSA 4h min 1h`), busy-day scaling, plans renegotiate on timetable change | ✅ |
 | **Slice J** — exams w/ countdowns, syllabus coverage, calendar ingestion (text + photo), manual `/edit`, weekly digest, CSV export | ✅ |
-| **Slice K** — **Brain** (ADHD idea inbox): zero-friction capture, one-tap edit/done/delete, `/inspire` brainstorm | ✅ |
+| **Slice K** — **Brain** (ADHD idea inbox): command-gated capture, one-tap edit/done/delete, Obsidian-style folders + `#tags`, `/docs` markdown export, **`/vault` Obsidian ZIP**, `/inspire` brainstorm, **`/recommend` agentic command picker** | ✅ |
 | **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
@@ -128,7 +128,7 @@ What it does (all deterministic — no LLM):
 - **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
 - **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
-Commands: `/start`, `/report`, `/status`, `/edit`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration> [min <duration>]`, `/activities`, `/remove <name>`, `/exam`, `/calendar`, `/syllabus`, `/export`, `/digest`, `/ideas`, `/idea`, `/inspire`
+Commands: `/start`, `/report`, `/status`, `/recommend`, `/edit`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration> [min <duration>]`, `/activities`, `/remove <name>`, `/exam`, `/calendar`, `/syllabus`, `/export`, `/digest`, `/ideas`, `/idea`, `/inspire`, `/docs`, `/vault`
 
 ### Slice F — timetable from a photo
 
@@ -246,27 +246,60 @@ with one-tap buttons — 📖 View, ✏️ Edit (the next message rewrites it),
 
 - **`/idea <text>`** — save a text idea; **`/idea photo`** — the next photo
   you send becomes an idea (its caption is the text)
-- **`/ideas`** — open ideas first, with one-line previews and ids;
-  `/ideas <#tag>` filters (e.g. `/ideas #project`)
-- **`/idea`** — `/idea <id>` (view), `/idea edit <id> <text>`, `/idea tag
-  <id> #a #b` (set tags; no tags = clear), `/idea done <id>`, `/idea del
-  <id>`
+- **`/ideas`** — an **Obsidian-style folder tree** (Inbox + nested folders
+  with open counts); `/ideas <folder>` opens one folder (e.g.
+  `/ideas projects/app-ideas`), `/ideas <#tag>` filters by tag. When
+  nothing is filed yet it falls back to the flat list, so a fresh brain
+  stays low-friction.
+- **`/idea`** — `/idea <id>` (view), `/idea folder <id> <path>` (file it;
+  no path = back to Inbox), `/idea edit <id> <text>`, `/idea tag <id>
+  #a #b` (set tags; no tags = clear), `/idea done <id>`, `/idea del <id>`
+- **Folders** — nested paths like `projects/app-ideas`, exactly like
+  Obsidian: a folder exists because ideas are filed in it (no empty-folder
+  ceremony). `logic/folders.py` normalizes paths deterministically;
+  `/docs` exports grouped by folder.
 - **`/docs`** — compile every idea into a **markdown plan document**
-  (`brain_plan.md`: open/done sections, tags, dates, full text) — your
-  ideas become real docs you can keep anywhere
+  (`brain_plan.md`, grouped by folder: Inbox first, then folders
+  alphabetically, open before done)
+- **`/vault`** — download your brain as an **Obsidian vault** (`brain_vault.zip`):
+  one `.md` note per idea at its folder path, Obsidian-style YAML
+  frontmatter (tags, status, dates), a README home note with the folder
+  tree, and `[[wiki-links]]` between related notes (shared tags/folders) so
+  Obsidian's graph view has real edges. Unzip anywhere → "Open folder as
+  vault" (`logic/vault.py` builds it deterministically; also exposed as
+  `GET /api/ideas/vault`)
 - **`/inspire`** — chunk open ideas into **5-minute next steps** (momentum
   beats motivation) + related ideas, or `/inspire <topic>` to brainstorm
   fresh ones; `/inspire <#tag>` chunks only that tag's ideas. Groq-powered;
   without a key it falls back to a deterministic thinking scaffold.
 - **Tags** — `#hashtags` in an idea's text become tags automatically
   (case-insensitive, sorted); `/idea tag` sets them manually (handy for
-  photo-only ideas).
+  photo-only ideas). Tags and folders are independent dimensions, like in
+  Obsidian.
 - **`/status`** shows your open-idea count. Resurfacing is **on-demand
   only** — the Brain never nudges (nudge discipline §17.3).
 
 Photos are stored by Telegram `file_id` (free tier: the image lives on
-Telegram's CDN). Exposed via `/api/ideas` (CRUD, `?tag=` filter) and
-`/api/inspire` (`tag` field).
+Telegram's CDN). Exposed via `/api/ideas` (CRUD, `?tag=`/`?folder=`
+filters), `/api/ideas/folders` (the tree), and `/api/inspire`
+(`tag` field).
+
+### Slice K+ — /recommend, the agentic command picker
+
+With 20+ commands, `Lumina now tells you which one is useful **right now**:
+`/recommend` reads the computed situation (attendance risk, current gap,
+exams inside a week, open/unfiled ideas, goals that didn't fit, calendar,
+silent mode) and ranks the best commands deterministically
+(`logic/recommend.py` — same priority logic in the API); the LLM
+(`agents/recommender.py`) phrases the top picks into a short, warm answer,
+or a deterministic template without `GROQ_API_KEY`. It **recommends only —
+never acts** (design.md §17.4), and it's on-demand only (nudge discipline
+§17.3). `/status` now ends with a one-line hint pointing at it. Also
+`GET /api/recommend` (deterministic JSON: situation + ranked suggestions).
+
+Example: free 45 min before DBMS, exam in 3 days, 5 open ideas →
+"`/activities` — 45 free minutes now · `/inspire` — chunk your 5 open
+ideas · `/exam` — DBMS (in 3d), countdown and classes left".
 
 ### Slice E — the LLM explainer
 

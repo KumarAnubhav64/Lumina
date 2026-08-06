@@ -32,6 +32,9 @@ class Idea(Base):
     # Canonical tags (e.g. ['project', 'study']) — auto-extracted from
     # #hashtags in the content, or set manually with /idea tag.
     tags: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    # Obsidian-style nested folder path (e.g. 'projects/app-ideas'); the
+    # empty string is the Inbox (root of the vault). Set with /idea folder.
+    folder: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     # open | done — done ideas stay listed but stop counting toward "open".
     status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)

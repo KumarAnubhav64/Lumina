@@ -14,8 +14,12 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import io
+import zipfile
+
 import app.main as api
 from models import academic, activity, bot, calendar  # noqa: F401 — register tables
+from models.idea import Idea
 from models.academic import (
     AttendanceLog,
     AttendanceStatus,
@@ -199,6 +203,48 @@ class TestSlotEndpoints:
             api.timetable_slots_create(
                 api.SlotRequest(day="FUNDAY", start="09:00", end="10:00", subject="DBMS")
             )
+
+
+class TestIdeasVaultEndpoint:
+    def test_empty(self, db_session):
+        with pytest.raises(Exception) as exc:
+            api.ideas_vault()
+        assert "nothing to vault" in str(exc.value)
+
+    def test_returns_zip_with_notes_at_folder_paths(self, db_session):
+        with db_session() as db:
+            # Same chat id the endpoint resolves when none is passed.
+            db.add(
+                Idea(
+                    chat_id=api._api_chat_id(None),
+                    content="build a bot",
+                    folder="projects",
+                    tags=["project"],
+                )
+            )
+            db.commit()
+        resp = api.ideas_vault()
+        assert "application/zip" in resp.media_type
+        with zipfile.ZipFile(io.BytesIO(resp.body)) as zf:
+            names = zf.namelist()
+            assert "README.md" in names
+            assert "projects/1-build-a-bot.md" in names
+            assert 'tags: ["project"]' in zf.read("projects/1-build-a-bot.md").decode()
+
+
+class TestRecommendEndpoint:
+    def test_empty_db_ranks_scan_and_status(self, db_session):
+        result = api.api_recommend()
+        assert "suggestions" in result and "situation" in result
+        commands = [s["command"] for s in result["suggestions"]]
+        assert commands[0] == "/scan"  # no timetable
+        assert commands[-1] == "/status"
+        assert "IDEAS" not in result["situation"]
+
+    def test_priorities_are_sorted(self, db_session):
+        result = api.api_recommend()
+        priorities = [s["priority"] for s in result["suggestions"]]
+        assert priorities == sorted(priorities)
 
 
 class TestReadEndpoints:

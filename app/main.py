@@ -14,7 +14,11 @@ from app.time import now as local_now
 from app.time import today as local_today
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_gap, find_gaps, next_class
+from logic.recommend import recommend as recommend_commands
+from logic.recommend import situation_text
+from logic.vault import VAULT_ZIP_NAME, build_vault_zip
 from models.academic import DayOfWeek, Subject
+from models.idea import Idea
 from services.activity_service import add_activity, list_activities, plan_for_day, remove_activity
 from services.assistant_service import build_world_state
 from services.attendance_service import counts_for_subject, find_subject, risk_report
@@ -23,14 +27,18 @@ from services.calendar_service import list_events, remove_event
 from services.coverage_service import list_coverage, set_coverage
 from services.digest_service import build_weekly_digest
 from services.exam_service import add_exam, list_exams, remove_exam
+from services.recommend_service import build_situation
 from services.export_service import attendance_csv_text
 from services.idea_service import (
     OPEN,
+    count_inbox_open,
     count_open,
     create_idea,
     delete_idea,
+    folder_summary,
     get_idea,
     list_ideas,
+    set_folder,
     set_tags,
     toggle_idea,
     update_idea,
@@ -180,6 +188,7 @@ class IdeaRequest(BaseModel):
     content: str
     photo_file_id: str | None = None
     tags: list[str] | None = None
+    folder: str | None = None
     chat_id: int | None = None
 
 
@@ -187,6 +196,7 @@ class IdeaUpdateRequest(BaseModel):
     content: str | None = None
     status: str | None = None
     tags: list[str] | None = None
+    folder: str | None = None  # '' moves the idea back to Inbox; None leaves it untouched
 
 
 class InspireRequest(BaseModel):
@@ -529,10 +539,16 @@ def weekly_digest():
 
 
 @app.get("/api/ideas")
-def ideas_list(chat_id: int | None = None, status: str | None = None, tag: str | None = None):
-    """The idea inbox — open first, then newest. `tag` filters by a hashtag."""
+def ideas_list(
+    chat_id: int | None = None,
+    status: str | None = None,
+    tag: str | None = None,
+    folder: str | None = None,
+):
+    """The idea inbox — open first, then newest. `tag` filters by a hashtag,
+    `folder` by a nested path ('' = Inbox)."""
     with SessionLocal() as db:
-        rows = list_ideas(db, _api_chat_id(chat_id), status=status, tag=tag)
+        rows = list_ideas(db, _api_chat_id(chat_id), status=status, tag=tag, folder=folder)
         # Snapshot inside the session — scalar attributes expire on close.
         payload = [
             {
@@ -540,6 +556,7 @@ def ideas_list(chat_id: int | None = None, status: str | None = None, tag: str |
                 "content": i.content,
                 "photo_file_id": i.photo_file_id,
                 "tags": list(i.tags or []),
+                "folder": i.folder or "",
                 "status": i.status,
                 "created_at": i.created_at.isoformat(),
                 "updated_at": i.updated_at.isoformat(),
@@ -547,6 +564,21 @@ def ideas_list(chat_id: int | None = None, status: str | None = None, tag: str |
             for i in rows
         ]
     return {"ideas": payload}
+
+
+@app.get("/api/ideas/folders")
+def ideas_folders(chat_id: int | None = None):
+    """The folder tree for the brain, flat — nested by path."""
+    with SessionLocal() as db:
+        summary = folder_summary(db, _api_chat_id(chat_id))
+        inbox_open = count_inbox_open(db, _api_chat_id(chat_id))
+    return {
+        "folders": [
+            {"path": path, "open": open_count, "done": done_count}
+            for path, (open_count, done_count) in summary.items()
+        ],
+        "inbox_open": inbox_open,
+    }
 
 
 @app.post("/api/ideas")
@@ -558,7 +590,11 @@ def ideas_create(request: IdeaRequest):
     with SessionLocal() as db:
         try:
             idea = create_idea(
-                db, _api_chat_id(request.chat_id), request.content, request.photo_file_id
+                db,
+                _api_chat_id(request.chat_id),
+                request.content,
+                request.photo_file_id,
+                folder=request.folder,
             )
             if request.tags is not None:
                 idea = set_tags(
@@ -572,9 +608,40 @@ def ideas_create(request: IdeaRequest):
             "content": idea.content,
             "photo_file_id": idea.photo_file_id,
             "tags": list(idea.tags or []),
+            "folder": idea.folder or "",
             "status": idea.status,
         }
     return result
+
+
+@app.get("/api/ideas/vault")
+def ideas_vault(chat_id: int | None = None):
+    """The whole brain as an Obsidian vault ZIP — one .md note per idea at
+    its folder path, with frontmatter and [[wiki-links]] (/vault)."""
+    with SessionLocal() as db:
+        rows = list_ideas(db, _api_chat_id(chat_id))
+        # Snapshot inside the session — scalar attributes expire on close.
+        ideas = [
+            Idea(
+                id=i.id,
+                chat_id=i.chat_id,
+                content=i.content,
+                photo_file_id=i.photo_file_id,
+                tags=list(i.tags or []),
+                folder=i.folder or "",
+                status=i.status,
+                created_at=i.created_at,
+            )
+            for i in rows
+        ]
+    if not ideas:
+        raise HTTPException(status_code=404, detail="No ideas yet — nothing to vault.")
+    data = build_vault_zip(ideas, generated_at=local_now().strftime("%Y-%m-%d %H:%M"))
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{VAULT_ZIP_NAME}"'},
+    )
 
 
 @app.get("/api/ideas/{idea_id}")
@@ -590,6 +657,7 @@ def ideas_get(idea_id: int, chat_id: int | None = None):
             "content": idea.content,
             "photo_file_id": idea.photo_file_id,
             "tags": list(idea.tags or []),
+            "folder": idea.folder or "",
             "status": idea.status,
             "created_at": idea.created_at.isoformat(),
         }
@@ -607,6 +675,8 @@ def ideas_update(idea_id: int, request: IdeaUpdateRequest, chat_id: int | None =
             )
             if request.tags is not None and idea is not None:
                 idea = set_tags(db, _api_chat_id(chat_id), idea_id, request.tags)
+            if request.folder is not None and idea is not None:
+                idea = set_folder(db, _api_chat_id(chat_id), idea_id, request.folder)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         if idea is None:
@@ -616,6 +686,7 @@ def ideas_update(idea_id: int, request: IdeaUpdateRequest, chat_id: int | None =
             "id": idea.id,
             "content": idea.content,
             "tags": list(idea.tags or []),
+            "folder": idea.folder or "",
             "status": idea.status,
         }
     return result
@@ -639,6 +710,24 @@ async def api_inspire(request: InspireRequest):
         open_count = count_open(db, _api_chat_id(request.chat_id))
     text = await inspire_ideas(rows, request.topic, request.tag)
     return {"text": text, "open_ideas": open_count}
+
+
+@app.get("/api/recommend")
+def api_recommend(chat_id: int | None = None):
+    """The deterministic command recommender: the best commands for right
+    now, ranked, with reasons (no LLM — the agent phrasing is a bot feature)."""
+    from bot.triggers import silent_mode
+
+    with SessionLocal() as db:
+        situation = build_situation(db, _api_chat_id(chat_id), silent=silent_mode(db))
+    suggestions = recommend_commands(situation)
+    return {
+        "situation": situation_text(situation),
+        "suggestions": [
+            {"command": s.command, "reason": s.reason, "priority": s.priority}
+            for s in suggestions
+        ],
+    }
 
 
 @app.get("/api/timetable/gaps")
