@@ -21,6 +21,7 @@ from telegram.ext import (
 from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
+from bot import commands as bot_commands
 from bot import handlers, messages
 from bot.triggers import (
     due_attendance_prompts,
@@ -99,7 +100,12 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 def build_app() -> Application:
     application = (
-        Application.builder().token(settings.TELEGRAM_BOT_TOKEN).build()
+        Application.builder()
+        .token(settings.TELEGRAM_BOT_TOKEN)
+        # Runs during initialize() for both polling and webhook startup —
+        # pushes the command catalog so Telegram shows it when the user types '/'
+        .post_init(bot_commands.register_bot_commands)
+        .build()
     )
     application.add_handler(CommandHandler("start", handlers.start))
     application.add_handler(CommandHandler("report", handlers.report))
