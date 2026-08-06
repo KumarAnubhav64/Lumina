@@ -118,6 +118,14 @@ def build_app() -> Application:
     application.add_handler(CommandHandler("export", handlers.export))
     application.add_handler(CommandHandler("syllabus", handlers.syllabus))
     application.add_handler(CommandHandler("digest", handlers.digest))
+    application.add_handler(CommandHandler("ideas", handlers.ideas))
+    application.add_handler(CommandHandler("idea", handlers.idea))
+    application.add_handler(CommandHandler("inspire", handlers.inspire))
+    application.add_handler(CommandHandler("docs", handlers.docs))
+    # Unhandled text is only ever consumed by an armed idea edit (✏️ button);
+    # saving ideas is command-gated (/idea <text>, /idea photo) — never
+    # automatic. Commands are excluded — PTB routes them to their handlers.
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handlers.handle_text))
     application.add_handler(MessageHandler(filters.PHOTO, handlers.handle_photo))
     application.add_handler(CallbackQueryHandler(handlers.handle_callback))
     application.add_error_handler(error_handler)

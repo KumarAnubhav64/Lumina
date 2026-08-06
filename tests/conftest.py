@@ -9,6 +9,7 @@ from models import academic  # noqa: F401
 from models import bot  # noqa: F401
 from models import activity  # noqa: F401
 from models import calendar  # noqa: F401
+from models import idea  # noqa: F401
 
 
 @pytest.fixture()

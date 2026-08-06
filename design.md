@@ -125,6 +125,7 @@ Everything is shipped, deployed, and green — **374 tests, 86% coverage**, enfo
 | **H** | Daily activity goals — deterministically scheduled into free gaps | ✅ |
 | **I** | Habit negotiation — floors, busy-day scaling, auto-renegotiation | ✅ |
 | **J** | Exams · syllabus coverage · calendar (text + photo) · `/edit` · digest · export | ✅ |
+| **K** | **Brain** — ADHD idea inbox: command-gated capture (`/idea <text>`, `/idea photo` — never automatic), one-tap view/edit/done/delete, `#hashtag` grouping (`/ideas <#tag>`, `/idea tag`), `/docs` markdown plan export, `/inspire` brainstorm (chunk by tag, tiny steps, topic ideas) | ✅ |
 | — | Deployment — Render free blueprint, webhook mode, keep-alive | ✅ |
 | — | Timezone — every user-facing clock in the `TIMEZONE` wall clock (default `Asia/Kolkata`) | ✅ |
 
@@ -325,7 +326,8 @@ coordination
 11. ✅ **Slice H** — daily activity goals: `/add <name> <duration>` → deterministic scheduling into free gaps (between-class gaps first, end-of-day overflow), `/activities` plan, gap nudge suggests the scheduled activity
 12. ✅ **Slice I** — habit negotiation (Phase 2 §10, deterministic): minimum-viable-effort floors (`/add DSA 4h min 1h`), busy-day scaling (≥5 classes → 50%), negotiation down to the floor before reporting unscheduled; plans are computed on demand so any timetable change renegotiates
 13. ✅ **Slice J** — academic operations: exams (`/exam add <subject> <date> [label]`) with countdown + classes-left-before-exam, syllabus coverage (`/syllabus <subject> <covered>/<total>`) folded into the risk picture, academic calendar ingestion (text + photo→vision→confirm), manual `/edit` of single timetable slots (upsert/del/clear), weekly digest (Sunday 19:00, once per week), CSV export (`/export` + API)
-14. 🚧 **Habit orchestration** (later) — energy-aware goal selection beyond floors, multi-user
+14. ✅ **Slice K** — **Brain** (ADHD pivot): **command-gated** capture (`/idea <text>`, `/idea photo` — unhandled messages/photos are ignored, never auto-saved; photos stored by Telegram file_id), one-tap view/edit/done/delete buttons, `#hashtag` tags auto-extracted from text (`logic/tags`, deterministic) with manual `/idea tag` override (tags merge, never wiped, on content edits), `/ideas <#tag>` filtering and `/inspire <#tag>` chunking by tag, `/docs` compiles all ideas into a markdown plan document (`brain_plan.md`), `/inspire` (5-minute next steps + topic brainstorm; deterministic scaffold without `GROQ_API_KEY`), open-idea count in `/status` — resurfacing stays on-demand only (nudge discipline)
+15. 🚧 **Habit orchestration** (later) — energy-aware goal selection beyond floors, multi-user
 
 ---
 

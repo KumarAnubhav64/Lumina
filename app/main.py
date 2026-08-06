@@ -24,6 +24,18 @@ from services.coverage_service import list_coverage, set_coverage
 from services.digest_service import build_weekly_digest
 from services.exam_service import add_exam, list_exams, remove_exam
 from services.export_service import attendance_csv_text
+from services.idea_service import (
+    OPEN,
+    count_open,
+    create_idea,
+    delete_idea,
+    get_idea,
+    list_ideas,
+    set_tags,
+    toggle_idea,
+    update_idea,
+)
+from agents.inspire import inspire as inspire_ideas
 from services.scan_service import ScanError, extract_timetable, match_subjects
 from services.timetable_edit_service import delete_slot, list_slots, upsert_slot
 from services.timetable_service import entries_for_date, slots_for_entries
@@ -162,6 +174,34 @@ class SlotRequest(BaseModel):
     subject: str
     room: str | None = None
     is_lab: bool = False
+
+
+class IdeaRequest(BaseModel):
+    content: str
+    photo_file_id: str | None = None
+    tags: list[str] | None = None
+    chat_id: int | None = None
+
+
+class IdeaUpdateRequest(BaseModel):
+    content: str | None = None
+    status: str | None = None
+    tags: list[str] | None = None
+
+
+class InspireRequest(BaseModel):
+    topic: str | None = None
+    tag: str | None = None
+    chat_id: int | None = None
+
+
+def _api_chat_id(chat_id: int | None) -> int:
+    """Single-user MVP: default to the allowlisted user when omitted."""
+    if chat_id is not None:
+        return chat_id
+    if settings.ALLOWED_CHAT_IDS:
+        return settings.ALLOWED_CHAT_IDS[0]
+    return 1
 
 
 @app.post("/api/timetable/scan")
@@ -483,6 +523,122 @@ def weekly_digest():
             for e in digest.upcoming_events
         ],
     }
+
+
+# --- idea inbox (/api/ideas · /api/inspire) ------------------------------
+
+
+@app.get("/api/ideas")
+def ideas_list(chat_id: int | None = None, status: str | None = None, tag: str | None = None):
+    """The idea inbox — open first, then newest. `tag` filters by a hashtag."""
+    with SessionLocal() as db:
+        rows = list_ideas(db, _api_chat_id(chat_id), status=status, tag=tag)
+        # Snapshot inside the session — scalar attributes expire on close.
+        payload = [
+            {
+                "id": i.id,
+                "content": i.content,
+                "photo_file_id": i.photo_file_id,
+                "tags": list(i.tags or []),
+                "status": i.status,
+                "created_at": i.created_at.isoformat(),
+                "updated_at": i.updated_at.isoformat(),
+            }
+            for i in rows
+        ]
+    return {"ideas": payload}
+
+
+@app.post("/api/ideas")
+def ideas_create(request: IdeaRequest):
+    """Save an idea: {"content": "Build a pomodoro bot #project", "photo_file_id": "..."}.
+
+    Tags auto-extract from #hashtags in the content; an explicit `tags` list
+    overrides them (e.g. for photo-only ideas)."""
+    with SessionLocal() as db:
+        try:
+            idea = create_idea(
+                db, _api_chat_id(request.chat_id), request.content, request.photo_file_id
+            )
+            if request.tags is not None:
+                idea = set_tags(
+                    db, _api_chat_id(request.chat_id), idea.id, request.tags
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        # Snapshot inside the session — commit expires ORM attributes.
+        result = {
+            "id": idea.id,
+            "content": idea.content,
+            "photo_file_id": idea.photo_file_id,
+            "tags": list(idea.tags or []),
+            "status": idea.status,
+        }
+    return result
+
+
+@app.get("/api/ideas/{idea_id}")
+def ideas_get(idea_id: int, chat_id: int | None = None):
+    """One idea by id."""
+    with SessionLocal() as db:
+        idea = get_idea(db, _api_chat_id(chat_id), idea_id)
+        if idea is None:
+            raise HTTPException(status_code=404, detail=f"No idea #{idea_id}.")
+        # Snapshot inside the session — commit expires ORM attributes.
+        payload = {
+            "id": idea.id,
+            "content": idea.content,
+            "photo_file_id": idea.photo_file_id,
+            "tags": list(idea.tags or []),
+            "status": idea.status,
+            "created_at": idea.created_at.isoformat(),
+        }
+    return payload
+
+
+@app.patch("/api/ideas/{idea_id}")
+def ideas_update(idea_id: int, request: IdeaUpdateRequest, chat_id: int | None = None):
+    """Edit an idea's text, status, and/or tags."""
+    with SessionLocal() as db:
+        try:
+            idea = update_idea(
+                db, _api_chat_id(chat_id), idea_id,
+                content=request.content, status=request.status,
+            )
+            if request.tags is not None and idea is not None:
+                idea = set_tags(db, _api_chat_id(chat_id), idea_id, request.tags)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if idea is None:
+            raise HTTPException(status_code=404, detail=f"No idea #{idea_id}.")
+        # Snapshot inside the session — commit expires ORM attributes.
+        result = {
+            "id": idea.id,
+            "content": idea.content,
+            "tags": list(idea.tags or []),
+            "status": idea.status,
+        }
+    return result
+
+
+@app.delete("/api/ideas/{idea_id}")
+def ideas_delete(idea_id: int, chat_id: int | None = None):
+    """Delete an idea."""
+    with SessionLocal() as db:
+        removed = delete_idea(db, _api_chat_id(chat_id), idea_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"No idea #{idea_id}.")
+    return {"deleted": idea_id}
+
+
+@app.post("/api/inspire")
+async def api_inspire(request: InspireRequest):
+    """Brainstorm: chunk open ideas (optionally only `tag`'s) and/or a topic."""
+    with SessionLocal() as db:
+        rows = list_ideas(db, _api_chat_id(request.chat_id), tag=request.tag)
+        open_count = count_open(db, _api_chat_id(request.chat_id))
+    text = await inspire_ideas(rows, request.topic, request.tag)
+    return {"text": text, "open_ideas": open_count}
 
 
 @app.get("/api/timetable/gaps")

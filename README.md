@@ -38,6 +38,7 @@ scrolling for the practical, current guide.
 | **Slice H** — daily activity goals (`/add DSA 4h`), scheduled deterministically into free gaps | ✅ |
 | **Slice I** — habit negotiation: minimum-viable-effort floors (`/add DSA 4h min 1h`), busy-day scaling, plans renegotiate on timetable change | ✅ |
 | **Slice J** — exams w/ countdowns, syllabus coverage, calendar ingestion (text + photo), manual `/edit`, weekly digest, CSV export | ✅ |
+| **Slice K** — **Brain** (ADHD idea inbox): zero-friction capture, one-tap edit/done/delete, `/inspire` brainstorm | ✅ |
 | **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
@@ -127,7 +128,7 @@ What it does (all deterministic — no LLM):
 - **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
 - **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
-Commands: `/start`, `/report`, `/status`, `/edit`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration> [min <duration>]`, `/activities`, `/remove <name>`, `/exam`, `/calendar`, `/syllabus`, `/export`, `/digest`
+Commands: `/start`, `/report`, `/status`, `/edit`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration> [min <duration>]`, `/activities`, `/remove <name>`, `/exam`, `/calendar`, `/syllabus`, `/export`, `/digest`, `/ideas`, `/idea`, `/inspire`
 
 ### Slice F — timetable from a photo
 
@@ -233,6 +234,39 @@ Without an explicit `min`, a default of `max(15, minutes//4)` applies.
 All of Slice J is also exposed via the API: `/api/exams`, `/api/syllabus`,
 `/api/calendar/events`, `/api/timetable/slots`, `/api/attendance/export`
 (CSV), `/api/digest/weekly`.
+
+### Slice K — the Brain (ADHD idea inbox)
+
+Lumina pivots toward ADHD: thoughts evaporate, so capture is **explicit
+and friction-light — but never automatic**. Messages and photos are only
+saved when you say so (`/idea <text>`, `/idea photo`); unhandled messages
+are ignored, so the bot never quietly hoards your chat. Every save replies
+with one-tap buttons — 📖 View, ✏️ Edit (the next message rewrites it),
+✅ Done, 🗑 Delete (with a confirm).
+
+- **`/idea <text>`** — save a text idea; **`/idea photo`** — the next photo
+  you send becomes an idea (its caption is the text)
+- **`/ideas`** — open ideas first, with one-line previews and ids;
+  `/ideas <#tag>` filters (e.g. `/ideas #project`)
+- **`/idea`** — `/idea <id>` (view), `/idea edit <id> <text>`, `/idea tag
+  <id> #a #b` (set tags; no tags = clear), `/idea done <id>`, `/idea del
+  <id>`
+- **`/docs`** — compile every idea into a **markdown plan document**
+  (`brain_plan.md`: open/done sections, tags, dates, full text) — your
+  ideas become real docs you can keep anywhere
+- **`/inspire`** — chunk open ideas into **5-minute next steps** (momentum
+  beats motivation) + related ideas, or `/inspire <topic>` to brainstorm
+  fresh ones; `/inspire <#tag>` chunks only that tag's ideas. Groq-powered;
+  without a key it falls back to a deterministic thinking scaffold.
+- **Tags** — `#hashtags` in an idea's text become tags automatically
+  (case-insensitive, sorted); `/idea tag` sets them manually (handy for
+  photo-only ideas).
+- **`/status`** shows your open-idea count. Resurfacing is **on-demand
+  only** — the Brain never nudges (nudge discipline §17.3).
+
+Photos are stored by Telegram `file_id` (free tier: the image lives on
+Telegram's CDN). Exposed via `/api/ideas` (CRUD, `?tag=` filter) and
+`/api/inspire` (`tag` field).
 
 ### Slice E — the LLM explainer
 

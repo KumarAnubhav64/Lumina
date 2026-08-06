@@ -14,8 +14,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.config import settings
-from bot import handlers, messages
-from models import academic, activity, bot, calendar  # noqa: F401 — register tables
+from bot import handlers, idea_flow, messages
+from models import academic, activity, bot, calendar, idea  # noqa: F401 — register tables
 from models.academic import (
     AttendanceLog,
     AttendanceStatus,
@@ -33,13 +33,23 @@ class _Reply:
 
 
 class FakeMessage:
-    def __init__(self):
+    def __init__(self, text=None, photo=None, caption=None, chat_id=1):
+        self.chat = SimpleNamespace(id=chat_id)
+        self.text = text
+        self.photo = photo
+        self.caption = caption
         self.sent_text = None
         self.sent_document = None
         self.sent_caption = None
+        self.sent_photo_id = None
 
     async def reply_text(self, text, **kwargs):
         self.sent_text = text
+        return _Reply()
+
+    async def reply_photo(self, photo=None, caption=None, **kwargs):
+        self.sent_photo_id = photo
+        self.sent_caption = caption
         return _Reply()
 
     async def reply_document(self, document=None, caption=None, **kwargs):
@@ -51,7 +61,7 @@ class FakeMessage:
 class FakeQuery:
     def __init__(self, data, chat_id=1):
         self.data = data
-        self.message = SimpleNamespace(chat=SimpleNamespace(id=chat_id))
+        self.message = FakeMessage(chat_id=chat_id)
         self.answered = False
         self.edited_text = None
 
@@ -67,8 +77,8 @@ class FakeContext:
         self.args = args or []
 
 
-def make_update(args=None, data=None, chat_id=1):
-    msg = FakeMessage()
+def make_update(args=None, data=None, chat_id=1, text=None, photo=None, caption=None):
+    msg = FakeMessage(text=text, photo=photo, caption=caption, chat_id=chat_id)
     return SimpleNamespace(
         effective_user=SimpleNamespace(id=1),
         effective_chat=SimpleNamespace(id=chat_id),
@@ -380,3 +390,254 @@ class TestCallbacks:
         u = make_update(data="bogus:1:2:3")
         run(handlers.handle_callback(u, FakeContext()))
         assert u.callback_query.edited_text is None
+
+
+class TestIdeas:
+    def _add(self, text, db=None):
+        """Save an idea the real way: the /idea command (never auto-capture)."""
+        u = make_update()
+        run(handlers.idea(u, FakeContext(text.split())))
+        return u
+
+    def test_handle_text_does_not_auto_capture(self, db):
+        u = make_update(text="random thought")
+        run(handlers.handle_text(u, FakeContext()))
+        assert u.effective_message.sent_text is None
+        with db() as session:
+            assert session.query(idea.Idea).count() == 0
+
+    def test_handle_text_armed_edit_rewrites(self, db):
+        self._add("old text")
+        idea_flow.begin_edit(1, 1)
+        u = make_update(text="new text")
+        run(handlers.handle_text(u, FakeContext()))
+        assert "updated" in u.effective_message.sent_text
+        with db() as session:
+            assert session.query(idea.Idea).first().content == "new text"
+
+    def test_handle_photo_ignored_without_flow(self, db):
+        # chat_id=2 keeps this independent of any photo flow armed for chat 1
+        # by earlier tests (idea_flow state is module-level, like scan_flow).
+        u = make_update(
+            photo=[SimpleNamespace(file_id="FILE-1")], caption="whiteboard plan", chat_id=2
+        )
+        run(handlers.handle_photo(u, FakeContext()))
+        assert u.effective_message.sent_text is None
+        with db() as session:
+            assert session.query(idea.Idea).count() == 0
+
+    def test_idea_photo_with_extra_args_is_text(self, db):
+        # 'photo' only arms the capture flow when it's the whole command —
+        # '/idea photo idea' must save a normal text idea.
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["photo", "idea", "about", "x"])))
+        assert "Noted — idea #1" in u.effective_message.sent_text
+        with db() as session:
+            row = session.query(idea.Idea).first()
+            assert row.content == "photo idea about x"
+        assert idea_flow.awaiting_photo(1) is False
+
+    def test_idea_photo_flow_saves(self, db):
+        u0 = make_update()
+        run(handlers.idea(u0, FakeContext(["photo"])))
+        assert "Send me the photo" in u0.effective_message.sent_text
+        u = make_update(photo=[SimpleNamespace(file_id="FILE-1")], caption="whiteboard plan")
+        run(handlers.handle_photo(u, FakeContext()))
+        assert "Noted — idea #1" in u.effective_message.sent_text
+        with db() as session:
+            row = session.query(idea.Idea).first()
+            assert row.photo_file_id == "FILE-1"
+            assert row.content == "whiteboard plan"
+
+    def test_idea_command_add_view_done_del(self, db):
+        u0 = make_update()
+        run(handlers.idea(u0, FakeContext(["Build", "a", "bot"])))
+        assert "Noted — idea #1" in u0.effective_message.sent_text
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["1"])))
+        assert "Build a bot" in u.effective_message.sent_text
+        u2 = make_update()
+        run(handlers.idea(u2, FakeContext(["done", "1"])))
+        assert "marked done" in u2.effective_message.sent_text
+        u3 = make_update()
+        run(handlers.idea(u3, FakeContext(["del", "1"])))
+        assert "deleted" in u3.effective_message.sent_text
+
+    def test_idea_command_usage_and_unknown(self, db):
+        u = make_update()
+        run(handlers.idea(u, FakeContext([])))
+        assert "Usage:" in u.effective_message.sent_text
+        u2 = make_update()
+        run(handlers.idea(u2, FakeContext(["99"])))
+        assert "No idea #99" in u2.effective_message.sent_text
+
+    def test_ideas_list(self, db):
+        self._add("first idea")
+        self._add("second idea")
+        u = make_update()
+        run(handlers.ideas(u, FakeContext()))
+        assert "2 open" in u.effective_message.sent_text
+        assert "#1 first idea" in u.effective_message.sent_text
+        assert "#2 second idea" in u.effective_message.sent_text
+
+    def test_ideas_list_empty(self, db):
+        u = make_update()
+        run(handlers.ideas(u, FakeContext()))
+        assert "No ideas yet" in u.effective_message.sent_text
+
+    def test_tags_auto_extracted_and_listed(self, db):
+        self._add("pomodoro bot #project")
+        self._add("learn SQL #study")
+        u = make_update()
+        run(handlers.ideas(u, FakeContext()))
+        assert "#project" in u.effective_message.sent_text
+        assert "#study" in u.effective_message.sent_text
+
+    def test_ideas_filter_by_tag(self, db):
+        self._add("pomodoro bot #project")
+        self._add("learn SQL #study")
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["#study"])))
+        assert "learn SQL" in u.effective_message.sent_text
+        assert "pomodoro" not in u.effective_message.sent_text
+
+    def test_ideas_filter_empty_tag(self, db):
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["#missing"])))
+        assert "No ideas tagged #missing" in u.effective_message.sent_text
+
+    def test_idea_tag_command(self, db):
+        self._add("whiteboard photo idea")
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["tag", "1", "#project", "study"])))
+        assert "tagged: #project #study" in u.effective_message.sent_text
+        with db() as session:
+            assert session.query(idea.Idea).first().tags == ["project", "study"]
+
+    def test_idea_tag_clears(self, db):
+        self._add("auto #project")
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["tag", "1"])))
+        assert "cleared" in u.effective_message.sent_text
+
+    def test_inspire_tag_routes_to_agent(self, db, monkeypatch):
+        captured = {}
+
+        async def fake_inspire(rows, topic=None, tag=None, **kwargs):
+            captured["rows"] = rows
+            captured["tag"] = tag
+            return "chunked"
+
+        monkeypatch.setattr(handlers, "inspire_ideas", fake_inspire)
+        self._add("bot idea #project")
+        self._add("study plan #study")
+        u = make_update()
+        run(handlers.inspire(u, FakeContext(["#project"])))
+        assert captured["tag"] == "project"
+        assert [i.content for i in captured["rows"]] == ["bot idea #project"]
+        assert u.effective_message.sent_text == "chunked"
+
+    def test_inspire_tag_with_no_matches(self, db):
+        u = make_update()
+        run(handlers.inspire(u, FakeContext(["#missing"])))
+        assert "No ideas tagged #missing" in u.effective_message.sent_text
+
+    def test_docs_empty(self, db):
+        u = make_update()
+        run(handlers.docs(u, FakeContext()))
+        assert "No ideas yet" in u.effective_message.sent_text
+
+    def test_docs_sends_markdown_document(self, db):
+        self._add("build a bot #project")
+        u = make_update()
+        run(handlers.docs(u, FakeContext()))
+        doc = u.effective_message.sent_document
+        assert doc is not None
+        assert doc.filename == "brain_plan.md"
+        text = doc.input_file_content.decode("utf-8")
+        assert "# 🧠 Lumina Brain" in text
+        assert "build a bot" in text
+        assert "**Open:** 1 · **Done:** 0" in text
+
+    def test_inspire_tag_with_extra_words_is_ambiguous(self, db):
+        u = make_update()
+        run(handlers.inspire(u, FakeContext(["#project", "extra"])))
+        assert "Usage:" in u.effective_message.sent_text
+
+    def test_ideas_with_extra_args_shows_usage(self, db):
+        u = make_update()
+        run(handlers.ideas(u, FakeContext(["#a", "b"])))
+        assert "Usage:" in u.effective_message.sent_text
+
+    def test_inspire_template_without_key(self, db, monkeypatch):
+        monkeypatch.setattr(settings, "GROQ_API_KEY", None)
+        self._add("learn SQL")
+        u = make_update()
+        run(handlers.inspire(u, FakeContext()))
+        assert "GROQ_API_KEY" in u.effective_message.sent_text
+        assert "learn SQL" in u.effective_message.sent_text
+
+    def test_inspire_usage_when_no_ideas_and_no_topic(self, db):
+        u = make_update()
+        run(handlers.inspire(u, FakeContext()))
+        assert "/inspire <topic>" in u.effective_message.sent_text
+
+    def test_status_shows_brain_line(self, db):
+        self._add("an open idea")
+        u = make_update()
+        run(handlers.status(u, FakeContext()))
+        assert "1 open idea" in u.effective_message.sent_text
+
+    def test_idea_callback_view(self, db):
+        self._add("hello brain")
+        u = make_update(data="idea:view:1")
+        run(handlers.handle_callback(u, FakeContext()))
+        assert "hello brain" in u.callback_query.message.sent_text
+
+    def test_idea_callback_view_photo_idea(self, db):
+        run(handlers.idea(make_update(), FakeContext(["photo"])))
+        u = make_update(photo=[SimpleNamespace(file_id="FILE-9")], caption="whiteboard sketch")
+        run(handlers.handle_photo(u, FakeContext()))
+        u2 = make_update(data="idea:view:1")
+        run(handlers.handle_callback(u2, FakeContext()))
+        assert u2.callback_query.message.sent_photo_id == "FILE-9"
+        assert "whiteboard sketch" in u2.callback_query.message.sent_caption
+
+    def test_idea_callback_done(self, db):
+        self._add("hello brain")
+        u = make_update(data="idea:done:1")
+        run(handlers.handle_callback(u, FakeContext()))
+        assert "marked done" in u.callback_query.edited_text
+
+    def test_idea_callback_delete_confirm_then_yes(self, db):
+        self._add("hello brain")
+        u = make_update(data="idea:del:1")
+        run(handlers.handle_callback(u, FakeContext()))
+        assert "Delete idea #1?" in u.callback_query.edited_text
+        u2 = make_update(data="idea:delyes:1")
+        run(handlers.handle_callback(u2, FakeContext()))
+        assert "deleted" in u2.callback_query.edited_text
+        with db() as session:
+            assert session.query(idea.Idea).count() == 0
+
+    def test_idea_callback_keep(self, db):
+        self._add("hello brain")
+        u = make_update(data="idea:delnope:1")
+        run(handlers.handle_callback(u, FakeContext()))
+        assert "Kept" in u.callback_query.edited_text
+
+    def test_idea_callback_edit_arms_then_text_applies(self, db):
+        self._add("old content")
+        u = make_update(data="idea:edit:1")
+        run(handlers.handle_callback(u, FakeContext()))
+        assert "Send me the new text" in u.callback_query.edited_text
+        u2 = make_update(text="fresh content")
+        run(handlers.handle_text(u2, FakeContext()))
+        assert "updated" in u2.effective_message.sent_text
+        with db() as session:
+            assert session.query(idea.Idea).first().content == "fresh content"
+
+    def test_idea_callback_missing(self, db):
+        u = make_update(data="idea:view:99")
+        run(handlers.handle_callback(u, FakeContext()))
+        assert "No idea #99" in u.callback_query.edited_text

@@ -15,15 +15,18 @@ from telegram.ext import ContextTypes
 
 from agents.assistant import answer_question
 from agents.explainer import explain_attendance
+from agents.inspire import inspire as inspire_ideas
 from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
 from app.time import today as local_today
-from bot import calendar_scan_flow, messages, scan_flow
+from bot import calendar_scan_flow, idea_flow, messages, scan_flow
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_class, current_gap, find_gaps, next_class
+from logic.tags import normalize_tag
 from models.academic import AttendanceLog, AttendanceStatus, DayOfWeek, Subject
+from models.idea import Idea
 from services.activity_service import (
     add_activity as create_activity,
     list_activities,
@@ -38,6 +41,16 @@ from services.coverage_service import list_coverage, set_coverage
 from services.digest_service import build_weekly_digest
 from services.exam_service import add_exam, list_exams, remove_exam
 from services.export_service import attendance_csv_text
+from services.idea_service import (
+    count_open,
+    create_idea,
+    delete_idea,
+    get_idea,
+    list_ideas,
+    set_tags,
+    toggle_idea,
+    update_idea,
+)
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
 from services.timetable_edit_service import clear_timetable, delete_slot, list_slots, upsert_slot
 from services.timetable_service import (
@@ -82,6 +95,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         entries = entries_for_date(db, today)
         plan = plan_for_day(db, today)
         exams = list_exams(db)
+        open_ideas = count_open(db, update.effective_chat.id)
     slots = slots_for_entries(entries)
     cls = current_class(slots, now)
     gap = current_gap(slots, now)
@@ -89,7 +103,9 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     in_class = entry_for_slot(entries, cls) if cls else None
     upcoming = entry_for_slot(entries, nxt) if nxt else None
     await update.effective_message.reply_text(
-        messages.day_status_text(entries, find_gaps(slots), now, in_class, gap, upcoming, plan, exams)
+        messages.day_status_text(
+            entries, find_gaps(slots), now, in_class, gap, upcoming, plan, exams, open_ideas
+        )
     )
 
 
@@ -139,10 +155,11 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Abort a pending /scan flow."""
+    """Abort a pending /scan flow or an armed idea edit."""
     if not await _authorized(update):
         return
     scan_flow.cancel(update.effective_chat.id)
+    idea_flow.cancel(update.effective_chat.id)
     await update.effective_message.reply_text(messages.scan_cancelled_text())
 
 
@@ -159,14 +176,17 @@ async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Process a photo only when a /scan or /calendar scan flow is awaiting one."""
+    """Process a photo only when a flow is awaiting one (scan, calendar scan,
+    or the /idea photo capture). Photos sent otherwise are ignored — saving
+    is command-gated, never automatic."""
     if not await _authorized(update):
         return
     chat_id = update.effective_chat.id
     awaiting_scan = scan_flow.awaiting_photo(chat_id)
     awaiting_calendar = calendar_scan_flow.awaiting_photo(chat_id)
-    if not awaiting_scan and not awaiting_calendar:
-        return  # not in any photo flow — ignore the photo
+    awaiting_idea_photo = idea_flow.awaiting_photo(chat_id)
+    if not awaiting_scan and not awaiting_calendar and not awaiting_idea_photo:
+        return  # not in any flow — ignore the photo
 
     if awaiting_calendar and not awaiting_scan:
         calendar_scan_flow.photo_received(chat_id)
@@ -188,24 +208,38 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         return
 
-    scan_flow.photo_received(chat_id)
-    photo = update.message.photo[-1]  # largest size
-    file = await context.bot.get_file(photo.file_id)
-    image_bytes = bytes(await file.download_as_bytearray())
-    try:
-        parsed = extract_timetable(image_bytes)
-    except ScanError as exc:
-        scan_flow.retry(chat_id)
+    if awaiting_scan:
+        scan_flow.photo_received(chat_id)
+        photo = update.message.photo[-1]  # largest size
+        file = await context.bot.get_file(photo.file_id)
+        image_bytes = bytes(await file.download_as_bytearray())
+        try:
+            parsed = extract_timetable(image_bytes)
+        except ScanError as exc:
+            scan_flow.retry(chat_id)
+            await update.effective_message.reply_text(
+                messages.scan_failed_text(str(exc)) + "\n\nSend another photo, or /cancel."
+            )
+            return
+        with SessionLocal() as db:
+            preview = match_subjects(db, parsed)
+        scan_flow.store(chat_id, parsed, preview)
         await update.effective_message.reply_text(
-            messages.scan_failed_text(str(exc)) + "\n\nSend another photo, or /cancel."
+            messages.scan_preview_text(parsed, preview),
+            reply_markup=messages.scan_preview_markup(),
         )
         return
+
+    # An /idea photo capture is armed — save the photo (and caption) as an idea.
+    idea_flow.photo_received(chat_id)
+    photo = update.message.photo[-1]  # largest size
+    caption = (update.message.caption or "").strip()
     with SessionLocal() as db:
-        preview = match_subjects(db, parsed)
-    scan_flow.store(chat_id, parsed, preview)
+        idea = create_idea(db, chat_id, caption, photo_file_id=photo.file_id)
+        idea_id = idea.id
     await update.effective_message.reply_text(
-        messages.scan_preview_text(parsed, preview),
-        reply_markup=messages.scan_preview_markup(),
+        messages.idea_saved_text(idea_id),
+        reply_markup=messages.idea_saved_markup(idea_id),
     )
 
 
@@ -347,6 +381,238 @@ async def remove_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
 
+# --- idea inbox (/ideas · /idea · /inspire) ------------------------------
+
+
+def _idea_snapshot(rows: list[Idea]) -> list[Idea]:
+    """Copy scalar fields inside the session (detached-safety convention).
+
+    Idea has no relationships, but the codebase convention is to snapshot
+    inside the session rather than read ORM rows after it closes.
+    """
+    return [
+        Idea(
+            id=i.id,
+            chat_id=i.chat_id,
+            content=i.content,
+            photo_file_id=i.photo_file_id,
+            tags=list(i.tags or []),
+            status=i.status,
+            created_at=i.created_at,
+        )
+        for i in rows
+    ]
+
+
+async def _send_idea(message, idea) -> None:
+    """Send an idea's full view — photo + caption when it has one, else text."""
+    if idea.photo_file_id:
+        await message.reply_photo(
+            photo=idea.photo_file_id, caption=messages.idea_view_caption(idea)
+        )
+    else:
+        await message.reply_text(messages.idea_view_text(idea))
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Plain text is ignored unless an idea edit is armed (the ✏️ button).
+
+    Saving is command-gated: ideas are only created by /idea <text> or the
+    /idea photo flow — never by an unhandled message. Commands don't reach
+    this handler (PTB routes them first; it's registered with ~filters.COMMAND).
+    """
+    if not await _authorized(update):
+        return
+    chat_id = update.effective_chat.id
+    text = (update.message.text or "").strip()
+    if not text:
+        return
+    editing = idea_flow.editing_idea(chat_id)
+    if editing is None:
+        return  # not an armed edit — ignore
+    idea_flow.finish_edit(chat_id)
+    with SessionLocal() as db:
+        try:
+            updated = update_idea(db, chat_id, editing, content=text)
+        except ValueError as exc:
+            await update.effective_message.reply_text(str(exc))
+            return
+        if updated is None:
+            await update.effective_message.reply_text(messages.idea_not_found_text(editing))
+            return
+    await update.effective_message.reply_text(messages.idea_edited_text(editing))
+
+
+async def idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The brain inbox — /idea, /idea <id>, /idea <text...>,
+    /idea view|edit|done|del <id> [text...]."""
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args:
+        await update.effective_message.reply_text(messages.idea_usage_text())
+        return
+    chat_id = update.effective_chat.id
+    first = args[0].lower()
+
+    if first == "photo" and len(args) == 1:
+        # Command-gated photo capture: the next photo becomes an idea.
+        # Only when 'photo' is the whole command — '/idea photo idea' is a
+        # text idea, not a flow.
+        idea_flow.begin_photo(chat_id)
+        await update.effective_message.reply_text(messages.idea_photo_instructions_text())
+        return
+
+    if first.isdigit():  # /idea 5 → view
+        with SessionLocal() as db:
+            idea_row = get_idea(db, chat_id, int(first))
+            snapshot = _idea_snapshot([idea_row])[0] if idea_row else None
+        if snapshot is None:
+            await update.effective_message.reply_text(messages.idea_not_found_text(int(first)))
+            return
+        await _send_idea(update.effective_message, snapshot)
+        return
+
+    if first in ("view", "edit", "done", "del", "delete", "tag"):
+        if len(args) < 2 or not args[1].isdigit():
+            await update.effective_message.reply_text(messages.idea_usage_text())
+            return
+        idea_id = int(args[1])
+        if first == "view":
+            with SessionLocal() as db:
+                idea_row = get_idea(db, chat_id, idea_id)
+                snapshot = _idea_snapshot([idea_row])[0] if idea_row else None
+            if snapshot is None:
+                await update.effective_message.reply_text(messages.idea_not_found_text(idea_id))
+                return
+            await _send_idea(update.effective_message, snapshot)
+            return
+        if first in ("del", "delete"):
+            with SessionLocal() as db:
+                removed = delete_idea(db, chat_id, idea_id)
+            await update.effective_message.reply_text(
+                messages.idea_deleted_text(idea_id)
+                if removed
+                else messages.idea_not_found_text(idea_id)
+            )
+            return
+        if first == "done":
+            with SessionLocal() as db:
+                toggled = toggle_idea(db, chat_id, idea_id)
+                status = toggled.status if toggled is not None else None
+            if status is None:
+                await update.effective_message.reply_text(messages.idea_not_found_text(idea_id))
+                return
+            await update.effective_message.reply_text(messages.idea_status_text(idea_id, status))
+            return
+        if first == "tag":
+            # Tags replace the auto-extracted ones (photo ideas have no text).
+            with SessionLocal() as db:
+                tagged = set_tags(db, chat_id, idea_id, args[2:])
+                tags = list(tagged.tags) if tagged is not None else None
+            if tags is None:
+                await update.effective_message.reply_text(messages.idea_not_found_text(idea_id))
+                return
+            await update.effective_message.reply_text(messages.idea_tags_text(idea_id, tags))
+            return
+        # edit
+        new_text = " ".join(args[2:]).strip()
+        if not new_text:
+            with SessionLocal() as db:
+                existing = get_idea(db, chat_id, idea_id)
+            if existing is None:
+                await update.effective_message.reply_text(messages.idea_not_found_text(idea_id))
+                return
+            idea_flow.begin_edit(chat_id, idea_id)
+            await update.effective_message.reply_text(messages.idea_edit_prompt_text(idea_id))
+            return
+        with SessionLocal() as db:
+            try:
+                updated = update_idea(db, chat_id, idea_id, content=new_text)
+            except ValueError as exc:
+                await update.effective_message.reply_text(str(exc))
+                return
+            if updated is None:
+                await update.effective_message.reply_text(messages.idea_not_found_text(idea_id))
+                return
+        await update.effective_message.reply_text(messages.idea_edited_text(idea_id))
+        return
+
+    # free text → capture directly
+    text = " ".join(args).strip()
+    with SessionLocal() as db:
+        try:
+            created = create_idea(db, chat_id, text)
+        except ValueError as exc:
+            await update.effective_message.reply_text(str(exc))
+            return
+        idea_id = created.id
+    await update.effective_message.reply_text(
+        messages.idea_saved_text(idea_id),
+        reply_markup=messages.idea_saved_markup(idea_id),
+    )
+
+
+async def ideas(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """List the brain — open ideas first, then done. /ideas <#tag> filters."""
+    if not await _authorized(update):
+        return
+    if len(context.args or []) > 1:
+        await update.effective_message.reply_text(messages.idea_usage_text())
+        return
+    tag = normalize_tag(context.args[0]) if context.args else None
+    with SessionLocal() as db:
+        rows = _idea_snapshot(list_ideas(db, update.effective_chat.id, tag=tag))
+    await update.effective_message.reply_text(messages.ideas_list_text(rows, tag=tag))
+
+
+async def docs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Compile the brain into a markdown plan document (/docs)."""
+    if not await _authorized(update):
+        return
+    with SessionLocal() as db:
+        rows = _idea_snapshot(list_ideas(db, update.effective_chat.id))
+    if not rows:
+        await update.effective_message.reply_text(messages.docs_empty_text())
+        return
+    markdown = messages.ideas_docs_markdown(rows, generated_at=local_now().strftime("%Y-%m-%d %H:%M"))
+    await update.effective_message.reply_document(
+        document=InputFile(io.BytesIO(markdown.encode("utf-8")), filename="brain_plan.md"),
+        caption="📄 Your ideas as a markdown plan",
+    )
+
+
+async def inspire(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Brainstorm: chunk open ideas (optionally only a #tag's) and/or a topic."""
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    tag = topic = None
+    if args and args[0].startswith("#"):
+        # A tag is the whole command — extra words after it are ambiguous.
+        if len(args) > 1:
+            await update.effective_message.reply_text(messages.inspire_usage_text())
+            return
+        tag = normalize_tag(args[0])
+        if tag is None:
+            await update.effective_message.reply_text(messages.inspire_usage_text())
+            return
+    else:
+        topic = " ".join(args).strip() or None
+    with SessionLocal() as db:
+        rows = _idea_snapshot(list_ideas(db, update.effective_chat.id, tag=tag))
+    if tag and not rows:
+        await update.effective_message.reply_text(
+            f"🧠 No ideas tagged #{tag}. Use /ideas to see your tags."
+        )
+        return
+    if not topic and not any(i.status == "open" for i in rows):
+        await update.effective_message.reply_text(messages.inspire_usage_text())
+        return
+    text = await inspire_ideas(rows, topic, tag)
+    await update.effective_message.reply_text(text)
+
+
 async def why(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """LLM explanation of whether to attend a subject (Slice E).
 
@@ -391,6 +657,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _handle_scan_callback(query, data)
     elif data.startswith("calscan:"):
         await _handle_calscan_callback(query, data)
+    elif data.startswith("idea:"):
+        await _handle_idea_callback(query, data)
 
 
 async def _handle_log_callback(query, data: str) -> None:
@@ -455,6 +723,61 @@ async def _handle_gap_callback(query, data: str) -> None:
         await query.edit_message_text("Nice — go get it! 💪")
     else:
         await query.edit_message_text("Skipped. I'll catch you at the next gap.")
+
+
+async def _handle_idea_callback(query, data: str) -> None:
+    """One-tap actions on a captured idea (view / edit / done / delete)."""
+    parts = data.split(":")
+    if len(parts) != 3 or not parts[2].isdigit():
+        return  # stale or malformed — ignore silently
+    _prefix, action, idea_id_raw = parts
+    idea_id = int(idea_id_raw)
+    chat_id = query.message.chat.id
+
+    if action == "view":
+        with SessionLocal() as db:
+            idea_row = get_idea(db, chat_id, idea_id)
+            snapshot = _idea_snapshot([idea_row])[0] if idea_row else None
+        if snapshot is None:
+            await query.edit_message_text(messages.idea_not_found_text(idea_id))
+            return
+        await _send_idea(query.message, snapshot)
+        return
+    if action == "edit":
+        with SessionLocal() as db:
+            idea_row = get_idea(db, chat_id, idea_id)
+        if idea_row is None:
+            await query.edit_message_text(messages.idea_not_found_text(idea_id))
+            return
+        idea_flow.begin_edit(chat_id, idea_id)
+        await query.edit_message_text(messages.idea_edit_prompt_text(idea_id))
+        return
+    if action == "done":
+        with SessionLocal() as db:
+            toggled = toggle_idea(db, chat_id, idea_id)
+            status = toggled.status if toggled is not None else None
+        if status is None:
+            await query.edit_message_text(messages.idea_not_found_text(idea_id))
+            return
+        await query.edit_message_text(messages.idea_status_text(idea_id, status))
+        return
+    if action == "del":
+        await query.edit_message_text(
+            messages.idea_delete_confirm_text(idea_id),
+            reply_markup=messages.idea_delete_confirm_markup(idea_id),
+        )
+        return
+    if action == "delyes":
+        with SessionLocal() as db:
+            removed = delete_idea(db, chat_id, idea_id)
+        await query.edit_message_text(
+            messages.idea_deleted_text(idea_id)
+            if removed
+            else messages.idea_not_found_text(idea_id)
+        )
+        return
+    if action == "delnope":
+        await query.edit_message_text(messages.idea_kept_text(idea_id))
 
 
 async def _handle_calscan_callback(query, data: str) -> None:

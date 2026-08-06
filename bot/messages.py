@@ -17,6 +17,8 @@ from logic.scan import ParsedTimetable
 from logic.scheduling import ActivityPlan, format_minutes
 from models.academic import DayOfWeek, TimetableSlot
 from models.calendar import CalendarEvent
+from models.idea import Idea
+from services.idea_service import DONE, OPEN
 from services.attendance_service import SubjectRisk
 from services.digest_service import WeeklyDigest
 from services.exam_service import ExamCountdown
@@ -45,7 +47,11 @@ WELCOME_TEXT = (
     "  (e.g. /add DSA 4h, /add Japanese 30min, /add DSA 4h min 1h)\n"
     "/activities — today's plan\n"
     "/export — attendance history as CSV\n"
-    "/digest — weekly digest\n\n"
+    "/digest — weekly digest\n"
+    "/ideas — your idea inbox (save with /idea, never automatic)\n"
+    "/idea <text> — save an idea · /idea photo — save the next photo\n"
+    "/inspire — turn ideas into tiny steps, or brainstorm a topic\n"
+    "/docs — export your ideas as a markdown plan\n\n"
     "I'll nudge you after classes to log attendance (one tap), suggest "
     "what to do in free gaps, and warn you before attendance risk becomes a problem."
 )
@@ -284,6 +290,7 @@ def day_status_text(
     upcoming: TimetableEntry | None,
     plan: ActivityPlan | None = None,
     exams: list[ExamCountdown] | None = None,
+    open_ideas: int | None = None,
 ) -> str:
     lines = [f"🗓 {now.strftime('%A')} · now {now.strftime('%H:%M')}"]
     if not entries:
@@ -322,6 +329,219 @@ def day_status_text(
     if plan is not None and (plan.sessions or plan.unscheduled or plan.scaled):
         lines.append("")
         lines.append(activity_plan_text(plan))
+    if open_ideas:
+        lines.append("")
+        lines.append(f"🧠 {open_ideas} open idea{'s' if open_ideas != 1 else ''} — /ideas to view, /inspire to brainstorm.")
+    return "\n".join(lines)
+
+
+# --- idea inbox (/ideas · /idea · /inspire) -------------------------------
+
+
+def _idea_preview(content: str, width: int = 60) -> str:
+    """First line of an idea, truncated for list lines."""
+    first = content.splitlines()[0].strip() if content else "(photo)"
+    if len(first) > width:
+        return first[: width - 1] + "…"
+    return first
+
+
+def _idea_icon(status: str) -> str:
+    return "🟡" if status == OPEN else "✅"
+
+
+def _idea_tags_part(tags: list[str]) -> str:
+    """Render tags as ' #project #study' (or '' when there are none)."""
+    return " " + " ".join(f"#{t}" for t in (tags or [])) if tags else ""
+
+
+def idea_saved_text(idea_id: int) -> str:
+    return f"🧠 Noted — idea #{idea_id}."
+
+
+def idea_photo_instructions_text() -> str:
+    return (
+        "📷 Send me the photo — I'll save it as an idea "
+        "(its caption becomes the idea text). Send the photo now, or /cancel."
+    )
+
+
+def idea_saved_markup(idea_id: int) -> InlineKeyboardMarkup:
+    """One-tap actions on a fresh capture (ADHD: act while the thought is hot)."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("📖 View", callback_data=f"idea:view:{idea_id}"),
+                InlineKeyboardButton("✏️ Edit", callback_data=f"idea:edit:{idea_id}"),
+                InlineKeyboardButton("✅ Done", callback_data=f"idea:done:{idea_id}"),
+                InlineKeyboardButton("🗑 Delete", callback_data=f"idea:del:{idea_id}"),
+            ]
+        ]
+    )
+
+
+def ideas_list_text(ideas: list[Idea], tag: str | None = None) -> str:
+    if not ideas:
+        if tag:
+            return f"🧠 No ideas tagged #{tag}. Add #hashtags to your ideas to group them."
+        return (
+            "🧠 No ideas yet. Save one with /idea <text> (or /idea photo) — "
+            "or /inspire <topic> to brainstorm."
+        )
+    open_count = sum(1 for i in ideas if i.status == OPEN)
+    header = f"🧠 Brain — #{tag}" if tag else "🧠 Brain"
+    lines = [f"{header} · {open_count} open, {len(ideas) - open_count} done"]
+    for idea in ideas:
+        photo = " 🖼" if idea.photo_file_id else ""
+        when = idea.created_at.strftime("%b %d")
+        lines.append(
+            f"  {_idea_icon(idea.status)} #{idea.id} {_idea_preview(idea.content)}"
+            f"{photo}{_idea_tags_part(idea.tags)} — {when}"
+        )
+    lines.append("")
+    lines.append(
+        "Actions: /idea <id> · /idea edit <id> <text> · /idea tag <id> #a #b · "
+        "/idea done <id> · /idea del <id> · /ideas <#tag> to filter"
+    )
+    return "\n".join(lines)
+
+
+def idea_view_text(idea: Idea) -> str:
+    """Full idea, rendered as-is (the user's markdown plan)."""
+    lines = [
+        f"#{idea.id} · {idea.created_at.strftime('%b %d, %Y')} · {_idea_icon(idea.status)} {idea.status}"
+    ]
+    if idea.tags:
+        lines.append("🏷 " + " ".join(f"#{t}" for t in idea.tags))
+    if idea.photo_file_id:
+        lines.append("🖼 (photo attached)")
+    if idea.content:
+        lines.append("")
+        lines.append(idea.content)
+    return "\n".join(lines)
+
+
+def idea_view_caption(idea: Idea) -> str:
+    """Short caption for a photo idea (Telegram caption limit is 1024)."""
+    lines = [
+        f"#{idea.id} · {idea.created_at.strftime('%b %d, %Y')} · {_idea_icon(idea.status)} {idea.status}"
+    ]
+    if idea.tags:
+        lines.append("🏷 " + " ".join(f"#{t}" for t in idea.tags))
+    if idea.content:
+        lines.append("")
+        lines.append(idea.content)
+    caption = "\n".join(lines)
+    return caption[:1020] + ("…" if len(caption) > 1020 else "")
+
+
+def idea_edit_prompt_text(idea_id: int) -> str:
+    return f"✏️ Send me the new text for idea #{idea_id} (or /cancel)."
+
+
+def idea_edited_text(idea_id: int) -> str:
+    return f"✅ Idea #{idea_id} updated."
+
+
+def idea_status_text(idea_id: int, status: str) -> str:
+    if status == DONE:
+        return f"✅ Idea #{idea_id} marked done — nice."
+    return f"🔄 Idea #{idea_id} reopened."
+
+
+def idea_delete_confirm_text(idea_id: int) -> str:
+    return f"🗑 Delete idea #{idea_id}?"
+
+
+def idea_delete_confirm_markup(idea_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Yes, delete", callback_data=f"idea:delyes:{idea_id}"),
+                InlineKeyboardButton("Keep it", callback_data=f"idea:delnope:{idea_id}"),
+            ]
+        ]
+    )
+
+
+def idea_tags_text(idea_id: int, tags: list[str]) -> str:
+    if tags:
+        return f"🏷 Idea #{idea_id} tagged: " + " ".join(f"#{t}" for t in tags)
+    return f"🏷 Idea #{idea_id} tags cleared."
+
+
+def idea_deleted_text(idea_id: int) -> str:
+    return f"🗑 Idea #{idea_id} deleted."
+
+def idea_kept_text(idea_id: int) -> str:
+    return f"Kept idea #{idea_id} — it's safe."
+
+
+def idea_not_found_text(idea_id: int) -> str:
+    return f"No idea #{idea_id} — it may have been deleted."
+
+
+def idea_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/ideas — list your ideas\n"
+        "/ideas <#tag> — list only ideas with that tag\n"
+        "/idea <id> — view an idea\n"
+        "/idea <text...> — add an idea directly\n"
+        "/idea photo — save the next photo you send as an idea\n"
+        "/idea edit <id> <text...> — rewrite an idea\n"
+        "/idea tag <id> <#tags...> — set tags (no tags = clear)\n"
+        "/idea done <id> — mark open/done\n"
+        "/idea del <id> — delete an idea\n"
+        "/docs — export all ideas as a markdown plan\n\n"
+        "Tip: #hashtags in your idea text become tags automatically — e.g. "
+        "'build a pomodoro bot #project'. Messages are only saved when you "
+        "use a command — never automatically."
+    )
+
+
+def docs_empty_text() -> str:
+    return "🧠 No ideas yet — nothing to document. Save one with /idea <text>."
+
+
+def inspire_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/inspire — chunk your open ideas into tiny next steps + related ideas\n"
+        "/inspire <#tag> — chunk only the ideas tagged that way\n"
+        "/inspire <topic> — brainstorm fresh ideas on a topic\n\n"
+        "e.g. /inspire #project  ·  /inspire app ideas for ADHD study tools"
+    )
+
+
+def ideas_docs_markdown(ideas: list[Idea], generated_at: str | None = None) -> str:
+    """Compile the brain into a markdown plan document (/docs)."""
+    open_ideas = [i for i in ideas if i.status == OPEN]
+    done_ideas = [i for i in ideas if i.status != OPEN]
+    lines = ["# 🧠 Lumina Brain — Ideas & Plan", ""]
+    lines.append(f"**Open:** {len(open_ideas)} · **Done:** {len(done_ideas)}")
+    if generated_at:
+        lines.append(f"*Generated: {generated_at}*")
+    lines.append("")
+    for title, group in (("Open ideas", open_ideas), ("Done", done_ideas)):
+        if not group:
+            continue
+        lines.append(f"## {title}")
+        lines.append("")
+        for number, idea in enumerate(group, 1):
+            lines.append(f"### {number}. {_idea_preview(idea.content, 80)}")
+            meta = [f"id: {idea.id}"]
+            if idea.tags:
+                meta.append("tags: " + ", ".join(f"#{t}" for t in idea.tags))
+            meta.append(f"created: {idea.created_at.strftime('%Y-%m-%d')}")
+            lines.append(f"*{'; '.join(meta)}*")
+            if idea.photo_file_id:
+                lines.append("")
+                lines.append("> 📷 photo idea (view it in the chat)")
+            if idea.content:
+                lines.append("")
+                lines.append(idea.content)
+            lines.append("")
     return "\n".join(lines)
 
 

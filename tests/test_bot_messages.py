@@ -312,3 +312,164 @@ class TestDayStatusText:
     def test_no_exams_section_when_none(self):
         text = messages.day_status_text([], [], time(10, 0), None, None, None)
         assert "Exams:" not in text
+
+    def test_brain_line_only_when_open_ideas(self):
+        from models.idea import Idea
+
+        text = messages.day_status_text([], [], time(10, 0), None, None, None, open_ideas=3)
+        assert "3 open ideas" in text and "/ideas" in text
+        text = messages.day_status_text([], [], time(10, 0), None, None, None, open_ideas=1)
+        assert "1 open idea" in text
+        text = messages.day_status_text([], [], time(10, 0), None, None, None, open_ideas=0)
+        assert "open idea" not in text
+
+
+class TestIdeaMessages:
+    def test_welcome_lists_idea_commands(self):
+        assert "/ideas" in messages.WELCOME_TEXT
+        assert "/inspire" in messages.WELCOME_TEXT
+        assert "/docs" in messages.WELCOME_TEXT
+
+    def test_saved_markup_buttons(self):
+        markup = messages.idea_saved_markup(7)
+        data = [b.callback_data for row in markup.inline_keyboard for b in row]
+        assert data == ["idea:view:7", "idea:edit:7", "idea:done:7", "idea:del:7"]
+
+    def test_delete_confirm_markup(self):
+        markup = messages.idea_delete_confirm_markup(3)
+        data = [b.callback_data for row in markup.inline_keyboard for b in row]
+        assert data == ["idea:delyes:3", "idea:delnope:3"]
+
+    def test_list_open_first_with_preview(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        ideas = [
+            Idea(id=1, chat_id=1, content="open idea\nsecond line", status="open",
+                 created_at=datetime(2026, 8, 3)),
+            Idea(id=2, chat_id=1, content="done idea", status="done",
+                 created_at=datetime(2026, 8, 4)),
+        ]
+        text = messages.ideas_list_text(ideas)
+        assert "1 open, 1 done" in text
+        assert "#1 open idea" in text and "✅ #2 done idea" in text
+        assert "/idea edit <id>" in text
+
+    def test_list_photo_idea_marked(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        text = messages.ideas_list_text(
+            [
+                Idea(
+                    id=1, chat_id=1, content="", status="open", photo_file_id="F",
+                    created_at=datetime(2026, 8, 3),
+                )
+            ]
+        )
+        assert "(photo) 🖼" in text
+
+    def test_list_empty(self):
+        assert "No ideas yet" in messages.ideas_list_text([])
+
+    def test_view_text(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        idea = Idea(
+            id=5, chat_id=1, content="**plan**\n- step one", status="open",
+            created_at=datetime(2026, 8, 3),
+        )
+        text = messages.idea_view_text(idea)
+        assert "#5" in text and "open" in text
+        assert "**plan**" in text and "step one" in text
+
+    def test_status_text(self):
+        assert "marked done" in messages.idea_status_text(1, "done")
+        assert "reopened" in messages.idea_status_text(1, "open")
+
+    def test_list_shows_tags(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        idea = Idea(
+            id=1, chat_id=1, content="bot #project", status="open",
+            tags=["project"], created_at=datetime(2026, 8, 3),
+        )
+        text = messages.ideas_list_text([idea])
+        assert "#project" in text
+
+    def test_list_filtered_header(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        idea = Idea(
+            id=1, chat_id=1, content="x", status="open",
+            tags=["project"], created_at=datetime(2026, 8, 3),
+        )
+        text = messages.ideas_list_text([idea], tag="project")
+        assert "Brain — #project" in text
+
+    def test_list_empty_for_tag(self):
+        assert "No ideas tagged #project" in messages.ideas_list_text([], tag="project")
+
+    def test_view_shows_tags(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        idea = Idea(
+            id=5, chat_id=1, content="plan", status="open",
+            tags=["project", "study"], created_at=datetime(2026, 8, 3),
+        )
+        text = messages.idea_view_text(idea)
+        assert "🏷 #project #study" in text
+
+    def test_tags_set_and_cleared_text(self):
+        assert "tagged: #a #b" in messages.idea_tags_text(1, ["a", "b"])
+        assert "cleared" in messages.idea_tags_text(1, [])
+
+    def test_usage_mentions_tags(self):
+        assert "/idea tag <id>" in messages.idea_usage_text()
+        assert "/ideas <#tag>" in messages.idea_usage_text()
+        assert "#hashtags" in messages.idea_usage_text()
+        assert "/idea photo" in messages.idea_usage_text()
+        assert "/docs" in messages.idea_usage_text()
+        assert "never automatically" in messages.idea_usage_text()
+
+    def test_inspire_usage_mentions_tag(self):
+        assert "/inspire <#tag>" in messages.inspire_usage_text()
+
+    def test_docs_markdown(self):
+        from datetime import datetime
+
+        from models.idea import Idea
+
+        ideas = [
+            Idea(
+                id=1, chat_id=1, content="build a bot #project", status="open",
+                tags=["project"], created_at=datetime(2026, 8, 3),
+            ),
+            Idea(
+                id=2, chat_id=1, content="done thing", status="done",
+                tags=[], created_at=datetime(2026, 8, 4),
+            ),
+        ]
+        text = messages.ideas_docs_markdown(ideas, generated_at="2026-08-06 10:00")
+        assert "# 🧠 Lumina Brain" in text
+        assert "**Open:** 1 · **Done:** 1" in text
+        assert "Generated: 2026-08-06 10:00" in text
+        assert "## Open ideas" in text and "## Done" in text
+        assert "tags: #project" in text
+        assert "build a bot" in text and "done thing" in text
+
+    def test_photo_instructions(self):
+        assert "Send me the photo" in messages.idea_photo_instructions_text()
+
+    def test_docs_empty_text(self):
+        assert "No ideas yet" in messages.docs_empty_text()
