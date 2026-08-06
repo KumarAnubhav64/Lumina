@@ -45,6 +45,9 @@ READ_ONLY_SYSTEM_PROMPT = (
     "insight: \"skip one more and you'll need N straight classes to recover\".\n"
     "- If asked to do something (log, change, delete, scan...), politely explain "
     "you are read-only for now.\n"
+    "- Output style: plain text, never markdown — no '# ' headers, no '*' or "
+    "'**' emphasis, no backticks, no [links](urls). Bullet lists use '• '. One "
+    "idea per line, short lines, scannable — the user reads this in a chat.\n"
     "- Use the conversation history only for context and follow-ups; the WORLD "
     "STATE is always the source of truth."
 )

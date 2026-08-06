@@ -22,6 +22,7 @@ from app.db import SessionLocal
 from app.time import now as local_now
 from app.time import today as local_today
 from bot import calendar_scan_flow, gap_plan_flow, idea_flow, messages, scan_flow
+from bot.formatting import clean_agent_text
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
 from logic.folders import build_tree, is_inside, normalize_folder
@@ -251,7 +252,8 @@ async def recommend(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         situation = build_situation(db, update.effective_chat.id, silent=silent_mode(db))
     suggestions = recommend_commands(situation)
     text = await recommend_agent(situation_text(situation), suggestions[:4])
-    await update.effective_message.reply_text(text)
+    # Strip any markdown the LLM leaks — the chat should read as clean text.
+    await update.effective_message.reply_text(clean_agent_text(text))
 
 
 async def silent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -302,14 +304,14 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if snap is not None:
             # LLM calls never hold a DB connection (convention, cf. /why).
             explanation = await explain_attendance(subject_name, snap)
-            await update.effective_message.reply_text(explanation)
+            await update.effective_message.reply_text(clean_agent_text(explanation))
             return
     now = local_now().time()
     with SessionLocal() as db:
         world_state = build_world_state(db, now)
         history = recent_messages(db, chat_id)
         add_message(db, chat_id, "human", question)
-    answer = await answer_question(question, world_state, history)
+    answer = clean_agent_text(await answer_question(question, world_state, history))
     with SessionLocal() as db:
         add_message(db, chat_id, "assistant", answer)
     await update.effective_message.reply_text(answer)
@@ -919,7 +921,8 @@ async def inspire(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text(messages.inspire_usage_text())
         return
     text = await inspire_ideas(rows, topic, tag)
-    await update.effective_message.reply_text(text)
+    # Strip any markdown the LLM leaks — the chat should read as clean text.
+    await update.effective_message.reply_text(clean_agent_text(text))
 
 
 async def why(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -949,7 +952,7 @@ async def why(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         snap = attendance_snapshot(present, held, target=subject.target_attendance_percentage)
         subject_name = subject.name
     explanation = await explain_attendance(subject_name, snap)
-    await update.effective_message.reply_text(explanation)
+    await update.effective_message.reply_text(clean_agent_text(explanation))
 
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

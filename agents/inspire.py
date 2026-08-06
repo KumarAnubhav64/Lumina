@@ -3,7 +3,8 @@
 ADHD-first (the user is pivoting Lumina toward ADHD): the LLM chunks each
 open idea into TINY next steps (5-minute units — momentum beats motivation,
 a big plan is the enemy), and either brainstorms related ideas or — given a
-topic — fresh ideas. Output is short markdown, passed through as-is.
+topic — fresh ideas. Output is short plain text; the bot strips any residual
+markdown before sending.
 
 Same edge-of-the-system contract as the explainer (design.md §11, §17.4):
 the LLM only proposes and phrases; it never writes anything — capture and
@@ -37,9 +38,11 @@ SYSTEM_PROMPT = (
     "use it as grouping context, never invent folder names.\n"
     "- If neither is given, say so and invite a topic.\n"
     "- Never moralize, never judge, never shame."
-    "- Reply as short markdown with two sections when relevant: "
-    "'## 🧩 Small steps' and '## 🌱 Fresh ideas', using '- ' bullets "
-    "prefixed with the idea id like '#5'. No preamble, no fluff."
+    "- Reply as short plain text with two sections when relevant: a line "
+    "'🧩 Small steps' and a line '🌱 Fresh ideas', each followed by '• ' "
+    "bullets prefixed with the idea id like '#5'. No markdown syntax — no "
+    "'# ' headers, no '*' or '**', no backticks, no '- ' dashes. "
+    "No preamble, no fluff."
 )
 
 # The template's scaffold questions are deliberately ADHD-shaped: each maps

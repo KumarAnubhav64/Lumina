@@ -181,6 +181,17 @@ class TestAskAndWhy:
         run(handlers.ask(u, FakeContext(["which", "subject"])))
         assert u.effective_message.sent_text == "fake answer"
 
+    def test_ask_answer_is_cleaned_of_markdown(self, db, monkeypatch):
+        # The bot strips markdown the LLM leaks — the chat reads as plain
+        # text with • bullets, never raw # / ** / backticks.
+        async def fake_answer(question, world_state, history=None):
+            return "## Head\n- **bold** item\n`code`"
+
+        monkeypatch.setattr(handlers, "answer_question", fake_answer)
+        u = make_update(["which", "subject"])
+        run(handlers.ask(u, FakeContext(["which", "subject"])))
+        assert u.effective_message.sent_text == "Head\n• bold item\ncode"
+
     def test_why_no_arg(self, db):
         u = make_update()
         run(handlers.why(u, FakeContext([])))

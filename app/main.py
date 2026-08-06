@@ -12,6 +12,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
 from app.time import today as local_today
+from bot.formatting import clean_agent_text
 from logic.attendance import attendance_snapshot
 from logic.gaps import current_gap, find_gaps, next_class
 from logic.recommend import recommend as recommend_commands
@@ -140,7 +141,7 @@ async def attendance_explain(subject: str):
         snap = attendance_snapshot(present, held, target=match.target_attendance_percentage)
         snap_dict = asdict(snap)
         subject_name = match.name
-    explanation = await explain_attendance(subject_name, snap)
+    explanation = clean_agent_text(await explain_attendance(subject_name, snap))
     return {"subject": subject_name, "snapshot": snap_dict, "explanation": explanation}
 
 
@@ -262,7 +263,7 @@ async def api_ask(request: AskRequest):
         raise HTTPException(status_code=400, detail="question must not be empty")
     with SessionLocal() as db:
         world_state = build_world_state(db, local_now().time())
-    answer = await answer_question(question, world_state)
+    answer = clean_agent_text(await answer_question(question, world_state))
     return {"question": question, "answer": answer}
 
 
@@ -708,7 +709,7 @@ async def api_inspire(request: InspireRequest):
     with SessionLocal() as db:
         rows = list_ideas(db, _api_chat_id(request.chat_id), tag=request.tag)
         open_count = count_open(db, _api_chat_id(request.chat_id))
-    text = await inspire_ideas(rows, request.topic, request.tag)
+    text = clean_agent_text(await inspire_ideas(rows, request.topic, request.tag))
     return {"text": text, "open_ideas": open_count}
 
 

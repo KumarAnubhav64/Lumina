@@ -9,6 +9,7 @@ from datetime import date, time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from bot.formatting import bar
 from logic.attendance import RiskTier
 from logic.calendar_scan import ParsedCalendarEvent
 from logic.coverage import CoverageSnapshot
@@ -355,7 +356,7 @@ def risk_alert_text(subjects: list[SubjectRisk]) -> str:
         snap = entry.snapshot
         lines.append(
             f"{TIER_ICON[snap.tier]} {entry.name}: {snap.percentage:.1f}% "
-            f"({snap.present}/{snap.total})"
+            f"{bar(snap.percentage)} ({snap.present}/{snap.total})"
         )
         if snap.tier is RiskTier.CRITICAL:
             if snap.recovery_if_skip_next:
@@ -378,8 +379,9 @@ def report_text(subjects: list[SubjectRisk]) -> str:
         snap = entry.snapshot
         lines.append(
             f"{TIER_ICON[snap.tier]} {entry.name}: {snap.percentage:.1f}% "
-            f"({snap.present}/{snap.total}) · bunk {snap.bunk_allowance} · "
-            f"recover {snap.recovery_classes} · skip 1 → {snap.recovery_if_skip_next}"
+            f"{bar(snap.percentage)} ({snap.present}/{snap.total}) · "
+            f"bunk {snap.bunk_allowance} · recover {snap.recovery_classes} · "
+            f"skip 1 → {snap.recovery_if_skip_next}"
         )
     return "\n".join(lines)
 
@@ -934,7 +936,8 @@ def syllabus_list_text(rows: list[tuple]) -> str:
     for subject, snapshot in rows:
         lines.append(
             f"  {subject.name}: {snapshot.covered}/{snapshot.total} "
-            f"({snapshot.percentage:.0f}%) — {snapshot.status}"
+            f"({snapshot.percentage:.0f}%) — {snapshot.status} "
+            f"{bar(snapshot.percentage)}"
         )
     return "\n".join(lines)
 
@@ -959,7 +962,7 @@ def weekly_digest_text(digest: WeeklyDigest) -> str:
             pct = s.present / (s.present + s.absent) * 100
             lines.append(
                 f"  {s.name}: {s.scheduled} classes · {s.present} present / "
-                f"{s.absent} absent ({pct:.0f}%)"
+                f"{s.absent} absent ({pct:.0f}%) {bar(pct)}"
             )
         else:
             lines.append(f"  {s.name}: {s.scheduled} classes · not logged")
@@ -968,7 +971,10 @@ def weekly_digest_text(digest: WeeklyDigest) -> str:
         lines.append("")
         lines.append("Risk:")
         for r in at_risk:
-            lines.append(f"  {TIER_ICON[r.snapshot.tier]} {r.name}: {r.snapshot.percentage:.1f}%")
+            lines.append(
+                f"  {TIER_ICON[r.snapshot.tier]} {r.name}: "
+                f"{r.snapshot.percentage:.1f}% {bar(r.snapshot.percentage)}"
+            )
     lines.append("")
     lines.append("Next week:")
     if digest.next_week_total:
