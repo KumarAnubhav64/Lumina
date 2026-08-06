@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from bot.commands import (
+    ALIASES,
     COMMANDS,
     _COMMAND_MAX_LENGTH,
     _DESCRIPTION_MAX_LENGTH,
@@ -28,21 +29,37 @@ class TestCatalog:
         names = [c.command for c in COMMANDS]
         assert len(names) == len(set(names))
 
+    def test_surface_stays_tiny(self):
+        # The whole point of the consolidation: the advertised surface must
+        # stay small enough to actually remember (ADHD-first design).
+        assert len(COMMANDS) <= 11
+
     def test_covers_every_registered_handler(self):
-        """Every CommandHandler in bot/main.py must be in the menu and vice
-        versa — a new command without a menu entry (or a stale one) fails."""
+        """Every CommandHandler in bot/main.py is either advertised in the
+        menu or a documented hidden alias — and nothing else. A new command
+        without a menu entry (or a stale one) fails.
+        """
         # Resolve from this file so the test works regardless of CWD.
         main_py = Path(__file__).resolve().parent.parent / "bot" / "main.py"
         source = main_py.read_text()
         registered = set(re.findall(r'CommandHandler\("([a-z0-9_]+)"', source))
         catalogued = {c.command for c in COMMANDS}
-        assert catalogued == registered
+        aliases = set(ALIASES)
+        assert catalogued <= registered  # every menu command has a handler
+        assert registered - catalogued == aliases  # and only documented aliases
+        assert set(ALIASES.values()) <= catalogued  # aliases point at menu cmds
+
+    def test_aliases_are_unique_and_not_advertised(self):
+        assert len(ALIASES) == len(set(ALIASES))
+        catalogued = {c.command for c in COMMANDS}
+        assert not (set(ALIASES) & catalogued)  # no alias collides with the menu
 
     def test_most_useful_commands_first(self):
         # The menu order matters — the first entries are the ones the user
         # sees when they type '/'.
         names = [c.command for c in COMMANDS]
-        assert names[:3] == ["start", "status", "recommend"]
+        assert names[:3] == ["start", "today", "recommend"]
+        assert "cancel" == names[-1]  # the safety valve stays at the bottom
 
 
 class TestRegister:

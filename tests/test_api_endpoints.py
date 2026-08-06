@@ -237,8 +237,8 @@ class TestRecommendEndpoint:
         result = api.api_recommend()
         assert "suggestions" in result and "situation" in result
         commands = [s["command"] for s in result["suggestions"]]
-        assert commands[0] == "/scan"  # no timetable
-        assert commands[-1] == "/status"
+        assert commands[0] == "/timetable scan"  # no timetable
+        assert commands[-1] == "/today"
         assert "IDEAS" not in result["situation"]
 
     def test_priorities_are_sorted(self, db_session):

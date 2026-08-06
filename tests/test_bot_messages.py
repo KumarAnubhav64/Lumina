@@ -187,7 +187,7 @@ class TestActivityMessages:
 
     def test_added_and_usage_text(self):
         assert "4h" in messages.activity_added_text("DSA", 240)
-        assert "/add DSA 4h" in messages.activity_usage_text()
+        assert "/goal add DSA 4h" in messages.activity_usage_text()
 
 
 class TestEditMessages:
@@ -317,7 +317,7 @@ class TestDayStatusText:
         from models.idea import Idea
 
         text = messages.day_status_text([], [], time(10, 0), None, None, None, open_ideas=3)
-        assert "3 open ideas" in text and "/ideas" in text
+        assert "3 open ideas" in text and "/idea tree" in text
         text = messages.day_status_text([], [], time(10, 0), None, None, None, open_ideas=1)
         assert "1 open idea" in text
         text = messages.day_status_text([], [], time(10, 0), None, None, None, open_ideas=0)
@@ -329,10 +329,19 @@ class TestDayStatusText:
 
 
 class TestIdeaMessages:
-    def test_welcome_lists_idea_commands(self):
-        assert "/ideas" in messages.WELCOME_TEXT
+    def test_welcome_lists_the_tiny_surface(self):
+        # The welcome reflects the 11-command surface, not the old flat list.
+        assert "/today" in messages.WELCOME_TEXT
+        assert "/goal" in messages.WELCOME_TEXT
+        assert "/idea" in messages.WELCOME_TEXT
         assert "/inspire" in messages.WELCOME_TEXT
-        assert "/docs" in messages.WELCOME_TEXT
+        assert "/recommend" in messages.WELCOME_TEXT
+        assert "/academic" in messages.WELCOME_TEXT
+        assert "/timetable" in messages.WELCOME_TEXT
+        # Old flat names are gone from the welcome's command list (aliases,
+        # not advertised) — only the one-line "old names still work" note.
+        assert "\n/docs" not in messages.WELCOME_TEXT
+        assert "\n/ideas" not in messages.WELCOME_TEXT
 
     def test_saved_markup_buttons(self):
         markup = messages.idea_saved_markup(7)
@@ -440,15 +449,15 @@ class TestIdeaMessages:
 
     def test_usage_mentions_tags(self):
         assert "/idea tag <id>" in messages.idea_usage_text()
-        assert "/ideas <#tag>" in messages.idea_usage_text()
+        assert "/idea tree <#tag>" in messages.idea_usage_text()
         assert "#hashtags" in messages.idea_usage_text()
         assert "/idea photo" in messages.idea_usage_text()
-        assert "/docs" in messages.idea_usage_text()
+        assert "/idea docs" in messages.idea_usage_text()
         assert "never automatically" in messages.idea_usage_text()
 
     def test_usage_mentions_folders(self):
         assert "/idea folder <id> <path>" in messages.idea_usage_text()
-        assert "/ideas <folder>" in messages.idea_usage_text()
+        assert "/idea tree <folder>" in messages.idea_usage_text()
         assert "Obsidian" in messages.idea_usage_text()
 
     def test_folder_tree_text(self):
@@ -460,7 +469,7 @@ class TestIdeaMessages:
         assert "app-ideas · 2 open" in text
         assert "study · 1 open" in text
         assert "/idea folder <id> <path>" in text
-        assert "/ideas inbox" in text  # the root must stay openable
+        assert "/idea tree inbox" in text  # the root must stay openable
 
     def test_moved_text(self):
         assert "filed under projects/app" in messages.idea_moved_text(1, "projects/app")
@@ -481,7 +490,7 @@ class TestIdeaMessages:
     def test_list_empty_for_folder_with_subfolder_hint(self):
         text = messages.ideas_list_text([], folder="projects", subfolders=["projects/app-ideas"])
         assert "No ideas in 'projects'" in text
-        assert "/ideas projects/app-ideas" in text
+        assert "/idea tree projects/app-ideas" in text
 
     def test_view_shows_folder(self):
         from datetime import datetime

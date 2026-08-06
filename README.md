@@ -39,6 +39,7 @@ scrolling for the practical, current guide.
 | **Slice I** — habit negotiation: minimum-viable-effort floors (`/add DSA 4h min 1h`), busy-day scaling, plans renegotiate on timetable change | ✅ |
 | **Slice J** — exams w/ countdowns, syllabus coverage, calendar ingestion (text + photo), manual `/edit`, weekly digest, CSV export | ✅ |
 | **Slice K** — **Brain** (ADHD idea inbox): command-gated capture, one-tap edit/done/delete, Obsidian-style folders + `#tags`, `/docs` markdown export, **`/vault` Obsidian ZIP**, `/inspire` brainstorm, **`/recommend` agentic command picker** | ✅ |
+| **Slice L** — consolidate the command surface to **11 umbrella commands** (`/today`, `/goal`, `/timetable`, `/academic`, `/idea`…); old names become hidden aliases, `/recommend` surfaces the right one | ✅ |
 | **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
@@ -73,7 +74,7 @@ services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (374 tests · 86% coverage · CI on every push)
+tests/        pytest suite (625 tests · 86% coverage · CI on every push)
 docs/         engineering trade-offs (tradeoffs.md) + architecture & diagrams (architecture.md)
 ```
 
@@ -128,7 +129,27 @@ What it does (all deterministic — no LLM):
 - **Morning risk alert** — once a day at 08:00–09:00 if any subject is at risk (with the recovery-cliff warning)
 - **Nudge discipline (§17.3)** — max 2 proactive nudges/day, never after 21:00, `/silent on|off` pauses everything
 
-Commands: `/start`, `/report`, `/status`, `/recommend`, `/edit`, `/silent on|off`, `/why <subject>`, `/scan`, `/ask <question>`, `/add <name> <duration> [min <duration>]`, `/activities`, `/remove <name>`, `/exam`, `/calendar`, `/syllabus`, `/export`, `/digest`, `/ideas`, `/idea`, `/inspire`, `/docs`, `/vault`
+**The command surface is deliberately 11 words** (ADHD-first — decision
+paralysis is the enemy; the old 23-name flat list is gone from the menu):
+
+| Command | What it does |
+| --- | --- |
+| `/today` | your day: classes, gaps, plan, risk · `/today report` · `/today week` · `/today export` |
+| `/goal` | daily goals — list, add, remove (`/goal add DSA 4h`) |
+| `/timetable` | the week — view, `/timetable scan` a photo, edit slots |
+| `/academic` | exams · calendar · syllabus in one view |
+| `/idea` | the Brain — save, view, `tree`, `docs`, `vault` |
+| `/inspire` | ideas into 5-minute next steps |
+| `/ask` | Q&A from your facts · `/ask why <subject>` |
+| `/recommend` | the best command for right now |
+| `/silent on|off` · `/cancel` | pause/resume nudges · abort a pending flow |
+
+Every old flat name (`/status`, `/report`, `/scan`, `/edit`, `/exam`,
+`/calendar`, `/syllabus`, `/add`, `/activities`, `/remove`, `/ideas`,
+`/docs`, `/vault`, `/digest`, `/export`, `/why`) still works as a hidden
+**alias** — nothing breaks, the menu is just short. Type `/` in Telegram
+to see the tappable menu; `/recommend` suggests the right one when you're
+stuck.
 
 ### Slice F — timetable from a photo
 
@@ -213,23 +234,29 @@ Without an explicit `min`, a default of `max(15, minutes//4)` applies.
 
 ### Slice J — exams, syllabus, calendar, edit, digest, export
 
-- **`/exam`** — `add <subject> <YYYY-MM-DD> [label]` (e.g. `/exam add DBMS
-  2026-11-10 Endsem`). `/status` and `/exam` show the countdown plus the
+- **`/academic exam`** (alias `/exam`) — `add <subject> <YYYY-MM-DD>
+  [label]` (e.g. `/academic exam add DBMS 2026-11-10 Endsem`). `/today`
+  and `/academic exam` show the countdown plus the
   *classes-left-before-the-exam* constraint: "📝 DBMS (Endsem): in 10d — 6
   classes left".
-- **`/syllabus`** — `/syllabus DBMS 18/25` tracks covered/total topics
-  (AHEAD/ON_TRACK/BEHIND); the risk picture now includes how much of the
-  syllabus is already done.
-- **`/calendar`** — text ingestion (`/calendar add 2026-08-15 Independence
-  Day`, kind auto-detected as HOLIDAY/EXAM/OTHER) or **photo ingestion**
-  (`/calendar scan` → Groq vision → confirm → write, same flow as `/scan`).
-  A HOLIDAY event makes that date a free day in the activity plan.
-- **`/edit`** — fix a single timetable slot without re-scanning a photo
-  (re-scan replaces *everything*): `/edit mon 09:00-09:55 DBMS R-101`,
-  `/edit del mon 09:00`, `/edit clear`.
-- **`/export`** — full attendance history as a CSV document.
-- **`/digest`** — the deterministic week-in-review (also sent automatically
-  Sundays 19:00, once per week, gated by `/silent`).
+- **`/academic syllabus`** (alias `/syllabus`) — `/academic syllabus DBMS
+  18/25` tracks covered/total topics (AHEAD/ON_TRACK/BEHIND); the risk
+  picture now includes how much of the syllabus is already done.
+- **`/academic calendar`** (alias `/calendar`) — text ingestion
+  (`/academic calendar add 2026-08-15 Independence Day`, kind
+auto-detected as HOLIDAY/EXAM/OTHER) or **photo ingestion**
+  (`/academic calendar scan` → Groq vision → confirm → write, same flow
+  as `/timetable scan`). A HOLIDAY event makes that date a free day in the
+  activity plan.
+- **`/timetable edit`** (alias `/edit`) — fix a single timetable slot
+  without re-scanning a photo (re-scan replaces *everything*):
+  `/timetable edit mon 09:00-09:55 DBMS R-101`,
+  `/timetable del mon 09:00`, `/timetable clear`.
+- **`/today export`** (alias `/export`) — full attendance history as a CSV
+  document.
+- **`/today week`** (alias `/digest`) — the deterministic week-in-review
+  (also sent automatically Sundays 19:00, once per week, gated by
+  `/silent`).
 
 All of Slice J is also exposed via the API: `/api/exams`, `/api/syllabus`,
 `/api/calendar/events`, `/api/timetable/slots`, `/api/attendance/export`
@@ -246,11 +273,11 @@ with one-tap buttons — 📖 View, ✏️ Edit (the next message rewrites it),
 
 - **`/idea <text>`** — save a text idea; **`/idea photo`** — the next photo
   you send becomes an idea (its caption is the text)
-- **`/ideas`** — an **Obsidian-style folder tree** (Inbox + nested folders
-  with open counts); `/ideas <folder>` opens one folder (e.g.
-  `/ideas projects/app-ideas`), `/ideas <#tag>` filters by tag. When
-  nothing is filed yet it falls back to the flat list, so a fresh brain
-  stays low-friction.
+- **`/idea tree`** — an **Obsidian-style folder tree** (Inbox + nested
+  folders with open counts); `/idea tree <folder>` opens one folder (e.g.
+  `/idea tree projects/app-ideas`), `/idea tree <#tag>` filters by tag
+  (the old `/ideas` name still works). When nothing is filed yet it falls
+  back to the flat list, so a fresh brain stays low-friction.
 - **`/idea`** — `/idea <id>` (view), `/idea folder <id> <path>` (file it;
   no path = back to Inbox), `/idea edit <id> <text>`, `/idea tag <id>
   #a #b` (set tags; no tags = clear), `/idea done <id>`, `/idea del <id>`
@@ -258,10 +285,11 @@ with one-tap buttons — 📖 View, ✏️ Edit (the next message rewrites it),
   Obsidian: a folder exists because ideas are filed in it (no empty-folder
   ceremony). `logic/folders.py` normalizes paths deterministically;
   `/docs` exports grouped by folder.
-- **`/docs`** — compile every idea into a **markdown plan document**
+- **`/idea docs`** — compile every idea into a **markdown plan document**
   (`brain_plan.md`, grouped by folder: Inbox first, then folders
-  alphabetically, open before done)
-- **`/vault`** — download your brain as an **Obsidian vault** (`brain_vault.zip`):
+  alphabetically, open before done; the old `/docs` still works)
+- **`/idea vault`** — download your brain as an **Obsidian vault**
+  (`brain_vault.zip`; the old `/vault` still works):
   one `.md` note per idea at its folder path, Obsidian-style YAML
   frontmatter (tags, status, dates), a README home note with the folder
   tree, and `[[wiki-links]]` between related notes (shared tags/folders) so
@@ -276,7 +304,7 @@ with one-tap buttons — 📖 View, ✏️ Edit (the next message rewrites it),
   (case-insensitive, sorted); `/idea tag` sets them manually (handy for
   photo-only ideas). Tags and folders are independent dimensions, like in
   Obsidian.
-- **`/status`** shows your open-idea count. Resurfacing is **on-demand
+- **`/today`** shows your open-idea count. Resurfacing is **on-demand
   only** — the Brain never nudges (nudge discipline §17.3).
 
 Photos are stored by Telegram `file_id` (free tier: the image lives on
@@ -284,22 +312,42 @@ Telegram's CDN). Exposed via `/api/ideas` (CRUD, `?tag=`/`?folder=`
 filters), `/api/ideas/folders` (the tree), and `/api/inspire`
 (`tag` field).
 
+### Slice L — the 11-command surface (consolidation)
+
+ADHD-first: 23 flat commands is a wall of options, and decision paralysis
+is the enemy. The surface is consolidated into **11 umbrella commands** —
+one word per *family* of actions, subcommands for the rest:
+
+- `/today` = status · report · digest · export
+- `/goal` = list · add · remove daily goals
+- `/timetable` = view · scan (photo) · edit slots
+- `/academic` = exams · calendar · syllabus
+- `/idea` = save · view · `tree` (the explorer) · `docs` · `vault`
+- `/ask` = Q&A · `why <subject>` (the old `/why` explainer)
+
+Each umbrella dispatches to the *same* handler the old flat command used
+(`bot/handlers.py` — behavior is identical, only the surface shrank). The
+old names remain registered as **hidden aliases** (`bot/commands.py`
+`ALIASES` — documented, drift-guard-tested, not advertised). The Telegram
+`/` menu (`setMyCommands`) now shows just the 11.
+
 ### Slice K+ — /recommend, the agentic command picker
 
-With 20+ commands, `Lumina now tells you which one is useful **right now**:
-`/recommend` reads the computed situation (attendance risk, current gap,
-exams inside a week, open/unfiled ideas, goals that didn't fit, calendar,
-silent mode) and ranks the best commands deterministically
-(`logic/recommend.py` — same priority logic in the API); the LLM
-(`agents/recommender.py`) phrases the top picks into a short, warm answer,
-or a deterministic template without `GROQ_API_KEY`. It **recommends only —
-never acts** (design.md §17.4), and it's on-demand only (nudge discipline
-§17.3). `/status` now ends with a one-line hint pointing at it. Also
-`GET /api/recommend` (deterministic JSON: situation + ranked suggestions).
+With the surface consolidated, `Lumina tells you which of the 11 is
+useful **right now**: `/recommend` reads the computed situation
+(attendance risk, current gap, exams inside a week, open/unfiled ideas,
+goals that didn't fit, calendar, silent mode) and ranks the best commands
+deterministically (`logic/recommend.py` — same priority logic in the API);
+the LLM (`agents/recommender.py`) phrases the top picks into a short, warm
+answer, or a deterministic template without `GROQ_API_KEY`. It
+**recommends only — never acts** (design.md §17.4), and it's on-demand
+only (nudge discipline §17.3). `/today` ends with a one-line hint pointing
+at it. Also `GET /api/recommend` (deterministic JSON: situation + ranked
+suggestions).
 
 Example: free 45 min before DBMS, exam in 3 days, 5 open ideas →
-"`/activities` — 45 free minutes now · `/inspire` — chunk your 5 open
-ideas · `/exam` — DBMS (in 3d), countdown and classes left".
+"`/goal` — 45 free minutes now · `/inspire` — chunk your 5 open
+ideas · `/academic exam` — DBMS (in 3d), countdown and classes left".
 
 ### Slice E — the LLM explainer
 

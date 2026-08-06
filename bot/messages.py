@@ -33,32 +33,95 @@ TIER_ICON = {
 
 WELCOME_TEXT = (
     "👋 Welcome to Lumina — your agentic academic OS.\n\n"
-    "Commands:\n"
-    "/report — attendance risk report\n"
-    "/status — today's classes, gaps, exams, and right-now status\n"
-    "/recommend — I'll suggest the best command for right now\n"
-    "/edit — fix a single timetable slot without re-scanning\n"
-    "/silent on|off — pause or resume proactive nudges\n"
-    "/scan — import your weekly timetable from a photo\n"
-    "/calendar — academic calendar (add / list / scan a photo)\n"
-    "/exam — exam countdowns (/exam add DBMS 2026-11-10 Endsem)\n"
-    "/syllabus — syllabus coverage (/syllabus DBMS 18/25)\n"
-    "/ask <question> — read-only Q&A from your computed facts\n"
-    "/add <name> <duration> [min <duration>] — daily goals\n"
-    "  (e.g. /add DSA 4h, /add Japanese 30min, /add DSA 4h min 1h)\n"
-    "/activities — today's plan\n"
-    "/export — attendance history as CSV\n"
-    "/digest — weekly digest\n"
-    "/ideas — folder tree of your brain (save with /idea, never automatic)\n"
-    "/ideas <folder|#tag> — open one folder, or filter by tag\n"
-    "/idea <text> — save an idea · /idea photo — save the next photo\n"
-    "/idea folder <id> <path> — file an idea (no path = Inbox)\n"
-    "/inspire — turn ideas into tiny steps, or brainstorm a topic\n"
-    "/docs — export your ideas as a markdown plan\n"
-    "/vault — download your ideas as an Obsidian vault (ZIP)\n\n"
+    "Eleven words is all you need:\n"
+    "/today — your day: classes, gaps, plan, risk\n"
+    "/goal — daily goals (list · add · remove)\n"
+    "/timetable — the week (view · scan a photo · edit)\n"
+    "/academic — exams · calendar · syllabus\n"
+    "/idea — your brain: save, view, tree, docs, vault\n"
+    "/inspire — ideas into 5-minute next steps\n"
+    "/ask — Q&A from your facts (/ask why <subject>)\n"
+    "/recommend — I'll pick the best command for right now\n"
+    "/silent on|off — pause/resume nudges · /cancel — stop a flow\n\n"
+    "Old names like /status, /report, /scan, /docs still work — they're "
+    "just not advertised. Type / and tap a command, or ask /recommend.\n\n"
     "I'll nudge you after classes to log attendance (one tap), suggest "
     "what to do in free gaps, and warn you before attendance risk becomes a problem."
 )
+
+
+# --- umbrella command usage (the 11-command surface) -------------------------
+
+
+def today_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/today — your day: classes, gaps, plan, exams, now\n"
+        "/today report — attendance risk report\n"
+        "/today week — weekly digest\n"
+        "/today export — attendance history as CSV\n\n"
+        "Old names that still work: /status, /report, /digest, /export."
+    )
+
+
+def goal_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/goal — your daily goals and today's plan\n"
+        "/goal add <name> <duration> [min <duration>] — set a goal\n"
+        "  e.g. /goal add DSA 4h · /goal add Japanese 30min\n"
+        "/goal remove <name> — delete a goal\n\n"
+        "Old names that still work: /activities, /add, /remove."
+    )
+
+
+def timetable_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/timetable — the whole week\n"
+        "/timetable scan — import a timetable from a photo\n"
+        "/timetable edit <day> <HH:MM-HH:MM> <subject> [room] — set a slot\n"
+        "/timetable del <day> <HH:MM> — delete a slot · /timetable clear — wipe it\n\n"
+        "Old names that still work: /scan, /edit."
+    )
+
+
+def academic_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/academic — exams, calendar, and syllabus in one view\n"
+        "/academic exam [add|del ...] — exam countdowns\n"
+        "/academic calendar [add|del|scan ...] — academic calendar\n"
+        "/academic syllabus [<subject> <covered>/<total>] — coverage\n\n"
+        "Old names that still work: /exam, /calendar, /syllabus."
+    )
+
+
+def ask_usage_text() -> str:
+    return (
+        "Usage:\n"
+        "/ask <question> — Q&A from your computed facts\n"
+        "  e.g. /ask which subject can I safely skip this week?\n"
+        "/ask why <subject> — why you should (not) skip a subject\n"
+        "  e.g. /ask why DBMS\n"
+        "I'm read-only — I answer from computed facts, I never change anything."
+    )
+
+
+def academic_overview_text(exams, events, rows) -> str:
+    """The /academic view: exams + calendar + syllabus in one message.
+
+    Takes the same pre-rendered inputs as the three list functions; rows
+    must already be loaded inside the session (subject relationships).
+    """
+    return "\n\n".join(
+        [
+            "📚 Academic — everything in one place:",
+            exam_list_text(exams),
+            calendar_list_text(events),
+            syllabus_list_text(rows),
+        ]
+    )
 
 
 def attendance_prompt_text(subject: str, start: time, end: time) -> str:
@@ -189,11 +252,10 @@ def scan_cancelled_text() -> str:
 
 def activity_usage_text() -> str:
     return (
-        "Usage: /add <name> <duration> [min <duration>]\n"
-        "  /add DSA 4h\n  /add Japanese 30min\n  /add Revision 90\n"
-        "  /add DSA 4h min 1h   ← minimum viable effort (negotiation)\n\n"
-        "/activities — today's plan\n"
-        "/remove <name> — delete a goal"
+        "Usage: /goal add <name> <duration> [min <duration>]\n"
+        "  /goal add DSA 4h\n  /goal add Japanese 30min\n  /goal add Revision 90\n"
+        "  /goal add DSA 4h min 1h   ← minimum viable effort (negotiation)\n\n"
+        "/goal — today's plan · /goal remove <name> — delete a goal"
     )
 
 
@@ -211,7 +273,7 @@ def activity_removed_text(name: str) -> str:
 
 def activity_list_text(activities) -> str:
     if not activities:
-        return "No daily goals yet. Add one with /add <name> <duration> — e.g. /add DSA 4h."
+        return "No daily goals yet. Add one with /goal add <name> <duration> — e.g. /goal add DSA 4h."
     lines = ["🎯 Daily goals:"]
     for a in activities:
         lines.append(f"  {a.name} — {format_minutes(a.minutes_per_day)}/day")
@@ -335,7 +397,7 @@ def day_status_text(
         lines.append(activity_plan_text(plan))
     if open_ideas:
         lines.append("")
-        lines.append(f"🧠 {open_ideas} open idea{'s' if open_ideas != 1 else ''} — /ideas to view, /inspire to brainstorm.")
+        lines.append(f"🧠 {open_ideas} open idea{'s' if open_ideas != 1 else ''} — /idea tree to view, /inspire to brainstorm.")
     lines.append("")
     lines.append("🧭 /recommend — I'll suggest the best command for right now.")
     return "\n".join(lines)
@@ -397,9 +459,9 @@ def ideas_list_text(
         if tag:
             return f"🧠 No ideas tagged #{tag}. Add #hashtags to your ideas to group them."
         if folder:
-            base = f"🧠 No ideas in '{folder}' yet — /ideas shows your folders."
+            base = f"🧠 No ideas in '{folder}' yet — /idea tree shows your folders."
             if subfolders:
-                base += " Nested below: " + " · ".join(f"/ideas {s}" for s in subfolders) + "."
+                base += " Nested below: " + " · ".join(f"/idea tree {s}" for s in subfolders) + "."
             return base
         return (
             "🧠 No ideas yet. Save one with /idea <text> (or /idea photo) — "
@@ -423,7 +485,7 @@ def ideas_list_text(
     lines.append("")
     lines.append(
         "Actions: /idea <id> · /idea edit <id> <text> · /idea tag <id> #a #b · "
-        "/idea done <id> · /idea del <id> · /ideas for the tree · "
+        "/idea done <id> · /idea del <id> · /idea tree for the tree · "
         "/idea folder <id> <path> to file"
     )
     return "\n".join(lines)
@@ -451,8 +513,8 @@ def folder_tree_text(tree, inbox_open: int) -> str:
     _render(tree, 0)
     lines.append("")
     lines.append(
-        "Open: /ideas inbox or /ideas <folder> · "
-        "File: /idea folder <id> <path> · Tags: /ideas <#tag>"
+        "Open: /idea tree inbox or /idea tree <folder> · "
+        "File: /idea folder <id> <path> · Tags: /idea tree <#tag>"
     )
     return "\n".join(lines)
 
@@ -546,20 +608,20 @@ def idea_not_found_text(idea_id: int) -> str:
 def idea_usage_text() -> str:
     return (
         "Usage:\n"
-        "/ideas — folder tree of your brain\n"
-        "/ideas inbox — the unfiled ideas at the root\n"
-        "/ideas <folder> — open a folder's ideas (e.g. /ideas projects/app-ideas)\n"
-        "/ideas <#tag> — list only ideas with that tag\n"
-        "/idea <id> — view an idea\n"
         "/idea <text...> — add an idea directly\n"
+        "/idea <id> — view an idea\n"
         "/idea photo — save the next photo you send as an idea\n"
+        "/idea tree — the folder tree of your brain\n"
+        "/idea tree inbox — the unfiled ideas at the root\n"
+        "/idea tree <folder> — open a folder (e.g. /idea tree projects/app-ideas)\n"
+        "/idea tree <#tag> — list only ideas with that tag\n"
         "/idea folder <id> <path> — file an idea (no path = back to Inbox)\n"
         "/idea edit <id> <text...> — rewrite an idea\n"
         "/idea tag <id> <#tags...> — set tags (no tags = clear)\n"
         "/idea done <id> — mark open/done\n"
         "/idea del <id> — delete an idea\n"
-        "/docs — export all ideas as a markdown plan, grouped by folder\n"
-        "/vault — download everything as an Obsidian vault (ZIP of .md notes)\n\n"
+        "/idea docs — export all ideas as a markdown plan, grouped by folder\n"
+        "/idea vault — download everything as an Obsidian vault (ZIP of .md notes)\n\n"
         "Tip: #hashtags in your idea text become tags automatically — e.g. "
         "'build a pomodoro bot #project'. Messages are only saved when you "
         "use a command — never automatically. Folders work like Obsidian: "
@@ -631,7 +693,7 @@ def ideas_docs_markdown(ideas: list[Idea], generated_at: str | None = None) -> s
 def timetable_text(slots: list[TimetableSlot]) -> str:
     """The full weekly timetable, grouped by day."""
     if not slots:
-        return "📅 No timetable slots yet. Use /scan to import from a photo, or /edit to add one."
+        return "📅 No timetable slots yet. Use /timetable scan to import from a photo, or /timetable edit to add one."
     lines = ["📅 Timetable:"]
     current_day: DayOfWeek | None = None
     for slot in slots:
@@ -650,11 +712,11 @@ def timetable_text(slots: list[TimetableSlot]) -> str:
 def edit_usage_text() -> str:
     return (
         "Usage:\n"
-        "/edit — list the current timetable\n"
-        "/edit <day> <HH:MM-HH:MM> <subject> [room] — set/replace a slot\n"
-        "  e.g. /edit mon 09:00-09:55 DBMS R-101\n"
-        "/edit del <day> <HH:MM> — delete a slot\n"
-        "/edit clear — delete the whole timetable\n"
+        "/timetable — list the whole week\n"
+        "/timetable edit <day> <HH:MM-HH:MM> <subject> [room] — set/replace a slot\n"
+        "  e.g. /timetable edit mon 09:00-09:55 DBMS R-101\n"
+        "/timetable del <day> <HH:MM> — delete a slot\n"
+        "/timetable clear — delete the whole timetable\n"
         "Days: mon tue wed thu fri sat sun"
     )
 
@@ -685,10 +747,10 @@ def edit_cleared_text(count: int) -> str:
 def exam_usage_text() -> str:
     return (
         "Usage:\n"
-        "/exam — list exams with countdowns\n"
-        "/exam add <subject> <YYYY-MM-DD> [label] — add an exam\n"
-        "  e.g. /exam add DBMS 2026-11-10 Endsem\n"
-        "/exam del <subject> [label] — remove an exam"
+        "/academic exam — list exams with countdowns\n"
+        "/academic exam add <subject> <YYYY-MM-DD> [label] — add an exam\n"
+        "  e.g. /academic exam add DBMS 2026-11-10 Endsem\n"
+        "/academic exam del <subject> [label] — remove an exam"
     )
 
 
@@ -705,7 +767,7 @@ def exam_list_text(exams: list[ExamCountdown]) -> str:
     if not exams:
         return (
             "No exams on the list. Add one with "
-            "/exam add <subject> <YYYY-MM-DD> [label]."
+            "/academic exam add <subject> <YYYY-MM-DD> [label]."
         )
     lines = ["📝 Exams:"]
     for exam in exams:
@@ -719,11 +781,11 @@ def exam_list_text(exams: list[ExamCountdown]) -> str:
 def calendar_usage_text() -> str:
     return (
         "Usage:\n"
-        "/calendar — upcoming events\n"
-        "/calendar add <YYYY-MM-DD> <title> — add an event\n"
-        "  e.g. /calendar add 2026-08-15 Independence Day\n"
-        "/calendar del <YYYY-MM-DD> [title] — remove an event\n"
-        "/calendar scan — import a photo of your academic calendar"
+        "/academic calendar — upcoming events\n"
+        "/academic calendar add <YYYY-MM-DD> <title> — add an event\n"
+        "  e.g. /academic calendar add 2026-08-15 Independence Day\n"
+        "/academic calendar del <YYYY-MM-DD> [title] — remove an event\n"
+        "/academic calendar scan — import a photo of your academic calendar"
     )
 
 
@@ -750,7 +812,7 @@ def calendar_not_found_text(event_date: date, title: str | None) -> str:
 
 def calendar_list_text(events: list[CalendarEvent]) -> str:
     if not events:
-        return "No upcoming events. Add one with /calendar add <YYYY-MM-DD> <title>."
+        return "No upcoming events. Add one with /academic calendar add <YYYY-MM-DD> <title>."
     lines = ["📅 Academic calendar:"]
     for event in events:
         icon = _CALENDAR_ICON.get(event.kind, "📌")
@@ -801,9 +863,9 @@ def calendar_scan_applied_text(added: int, skipped: int) -> str:
 def syllabus_usage_text() -> str:
     return (
         "Usage:\n"
-        "/syllabus — coverage for all subjects\n"
-        "/syllabus <subject> <covered>/<total> — set progress\n"
-        "  e.g. /syllabus DBMS 18/25"
+        "/academic syllabus — coverage for all subjects\n"
+        "/academic syllabus <subject> <covered>/<total> — set progress\n"
+        "  e.g. /academic syllabus DBMS 18/25"
     )
 
 
@@ -816,7 +878,7 @@ def syllabus_set_text(name: str, snapshot: CoverageSnapshot) -> str:
 
 def syllabus_list_text(rows: list[tuple]) -> str:
     if not rows:
-        return "No syllabus coverage set. Use /syllabus <subject> <covered>/<total>."
+        return "No syllabus coverage set. Use /academic syllabus <subject> <covered>/<total>."
     lines = ["📚 Syllabus coverage:"]
     for subject, snapshot in rows:
         lines.append(

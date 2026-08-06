@@ -15,7 +15,7 @@ the free instance awake); UptimeRobot pings `/healthz` every 5 minutes so
 the 5-minute trigger loop keeps running while idle.
 
 **Time.** The container runs in **UTC** no matter which region you pick, so
-every user-facing clock (trigger windows, `/status`, plans, digest, exam
+every user-facing clock (trigger windows, `/today`, plans, digest, exam
 countdowns) is rendered in the **`TIMEZONE`** wall clock (default
 `Asia/Kolkata`) via `app/time.py` — naive local datetimes everywhere, never
 UTC, never server-local (see tradeoffs.md §1.3).
@@ -67,7 +67,7 @@ flowchart TB
     end
 
     subgraph AGENTS["agents/ — AI at the edge (phrase only)"]
-        EXP["explainer.py — /why"]
+        EXP["explainer.py — /ask why"]
         ASK["assistant.py — /ask"]
     end
 
@@ -98,13 +98,13 @@ flowchart TB
 
 ## 3. The four data flows
 
-**1 · Command / reply (e.g. `/report`).**
+**1 · Command / reply (e.g. `/today report`).**
 Telegram pushes an update → `POST /webhook` → the PTB `Application` routes
 to a handler → the handler opens a short DB session, delegates to a service
 → the service computes (possibly through pure logic) and returns rows →
 `messages.py` renders text → the handler replies.
 
-**2 · Photo ingestion (`/scan`, `/calendar scan`).**
+**2 · Photo ingestion (`/timetable scan`, `/academic calendar scan`).**
 The handler downloads the photo bytes → `services/vision.py` downscales +
 EXIF-rotates + re-encodes (token budget) → calls the Groq vision model →
 the pure parser in `logic/` validates and normalizes → the user confirms
@@ -135,7 +135,7 @@ sequenceDiagram
     participant S as services/scan_service.py
     participant D as Neon Postgres
 
-    U->>B: /scan + photo
+    U->>B: /timetable scan + photo
     B->>V: extract_timetable(image bytes)
     V->>V: EXIF-rotate · downscale ≤1024px · JPEG 85
     V->>G: image (reasoning_effort=none)

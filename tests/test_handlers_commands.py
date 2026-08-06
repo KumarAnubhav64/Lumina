@@ -170,7 +170,8 @@ class TestAskAndWhy:
     def test_ask_usage(self, db):
         u = make_update()
         run(handlers.ask(u, FakeContext([])))
-        assert "Usage: /ask" in u.effective_message.sent_text
+        assert "Usage:" in u.effective_message.sent_text
+        assert "/ask <question>" in u.effective_message.sent_text
 
     def test_ask_answer(self, db, monkeypatch):
         async def fake_answer(question, world_state, history=None):
@@ -183,7 +184,7 @@ class TestAskAndWhy:
     def test_why_no_arg(self, db):
         u = make_update()
         run(handlers.why(u, FakeContext([])))
-        assert "Usage: /why" in u.effective_message.sent_text
+        assert "Usage: /ask why" in u.effective_message.sent_text
 
     def test_why_unknown_subject(self, db):
         u = make_update(["Nope"])
@@ -205,7 +206,7 @@ class TestActivities:
     def test_add_usage(self, db):
         u = make_update()
         run(handlers.add_activity(u, FakeContext([])))
-        assert "Usage: /add" in u.effective_message.sent_text
+        assert "Usage: /goal add" in u.effective_message.sent_text
 
     def test_add_with_floor(self, db):
         u = make_update(["DSA", "4h", "min", "1h"])
@@ -303,7 +304,7 @@ class TestExams:
         u = make_update(["add"])
         run(handlers.exam(u, FakeContext(["add"])))
         assert "Usage:" in u.effective_message.sent_text
-        assert "/exam add" in u.effective_message.sent_text
+        assert "/academic exam add" in u.effective_message.sent_text
 
 
 class TestCalendar:
@@ -371,7 +372,7 @@ class TestRecommend:
         self._add("learn SQL")
         u = make_update()
         run(handlers.recommend(u, FakeContext()))
-        assert "/scan" in captured["commands"]  # no timetable yet
+        assert "/timetable scan" in captured["commands"]  # no timetable yet
         assert "/inspire" in captured["commands"]  # free + an open idea
         assert "IDEAS" in captured["situation"]
         assert u.effective_message.sent_text == "phrased"
@@ -383,14 +384,14 @@ class TestRecommend:
         run(handlers.recommend(u, FakeContext()))
         text = u.effective_message.sent_text
         assert "🧭" in text
-        assert "/scan" in text and "/status" in text
+        assert "/timetable scan" in text and "/today" in text
         assert "/recommend re-asks" in text
 
     def test_recommend_empty_brain(self, db, monkeypatch):
         monkeypatch.setattr(settings, "GROQ_API_KEY", None)
         u = make_update()
         run(handlers.recommend(u, FakeContext()))
-        assert "/status" in u.effective_message.sent_text
+        assert "/today" in u.effective_message.sent_text
 
 
 class TestCallbacks:
@@ -674,7 +675,7 @@ class TestIdeas:
         u = make_update()
         run(handlers.ideas(u, FakeContext(["projects"])))
         assert "No ideas in 'projects'" in u.effective_message.sent_text
-        assert "/ideas projects/app-ideas" in u.effective_message.sent_text
+        assert "/idea tree projects/app-ideas" in u.effective_message.sent_text
 
     def test_ideas_inbox_opens_root_even_with_folders(self, db):
         # Once a folder exists, the tree replaces the flat list — 'inbox'
@@ -801,3 +802,208 @@ class TestIdeas:
         u = make_update(data="idea:view:99")
         run(handlers.handle_callback(u, FakeContext()))
         assert "No idea #99" in u.callback_query.edited_text
+
+
+class TestUmbrellaCommands:
+    """The 11-command surface: /today, /goal, /timetable, /academic and the
+    /idea tree|docs|vault + /ask why modes. Each umbrella delegates to the
+    same handlers the old flat commands used — identical behavior, fewer
+    words to remember."""
+
+    def test_today_default_is_day_status(self, db):
+        u = make_update()
+        run(handlers.today(u, FakeContext()))
+        assert "now" in u.effective_message.sent_text.lower()
+        assert "/recommend" in u.effective_message.sent_text
+
+    def test_today_report(self, db):
+        with db() as session:
+            seed_subject(session, present=3, absent=1)
+        u = make_update(["report"])
+        run(handlers.today(u, FakeContext(["report"])))
+        assert "Attendance report" in u.effective_message.sent_text
+
+    def test_today_week_is_digest(self, db):
+        u = make_update(["week"])
+        run(handlers.today(u, FakeContext(["week"])))
+        assert "Weekly digest" in u.effective_message.sent_text
+
+    def test_today_export(self, db):
+        with db() as session:
+            seed_subject(session, present=3, absent=1)
+        u = make_update(["export"])
+        run(handlers.today(u, FakeContext(["export"])))
+        assert u.effective_message.sent_document is not None
+        assert u.effective_message.sent_document.filename == "lumina_attendance.csv"
+
+    def test_today_unknown_mode_shows_usage(self, db):
+        u = make_update(["bogus"])
+        run(handlers.today(u, FakeContext(["bogus"])))
+        assert "/today report" in u.effective_message.sent_text
+
+    def test_goal_list(self, db):
+        run(handlers.add_activity(make_update(["DSA", "4h"]), FakeContext(["DSA", "4h"])))
+        u = make_update()
+        run(handlers.goal(u, FakeContext()))
+        assert "DSA" in u.effective_message.sent_text
+
+    def test_goal_add(self, db):
+        u = make_update(["add", "DSA", "4h"])
+        run(handlers.goal(u, FakeContext(["add", "DSA", "4h"])))
+        assert "Added: DSA" in u.effective_message.sent_text
+
+    def test_goal_add_bare_spec(self, db):
+        # /goal DSA 4h means "add" — one less word to remember.
+        u = make_update(["DSA", "4h"])
+        run(handlers.goal(u, FakeContext(["DSA", "4h"])))
+        assert "Added: DSA" in u.effective_message.sent_text
+
+    def test_goal_remove(self, db):
+        run(handlers.add_activity(make_update(["DSA", "4h"]), FakeContext(["DSA", "4h"])))
+        u = make_update(["remove", "DSA"])
+        run(handlers.goal(u, FakeContext(["remove", "DSA"])))
+        assert "removed" in u.effective_message.sent_text.lower()
+
+    def test_goal_remove_usage_when_no_name(self, db):
+        u = make_update(["remove"])
+        run(handlers.goal(u, FakeContext(["remove"])))
+        assert "Usage: /goal remove" in u.effective_message.sent_text
+
+    def test_goal_usage_via_add_without_args(self, db):
+        u = make_update(["add"])
+        run(handlers.goal(u, FakeContext(["add"])))
+        assert "Usage: /goal add" in u.effective_message.sent_text
+
+    def test_timetable_list(self, db):
+        u = make_update()
+        run(handlers.timetable(u, FakeContext()))
+        assert "No timetable slots yet" in u.effective_message.sent_text
+
+    def test_timetable_edit(self, db):
+        with db() as session:
+            seed_subject(session)
+        u = make_update(["edit", "mon", "09:00-09:55", "DBMS"])
+        run(handlers.timetable(u, FakeContext(["edit", "mon", "09:00-09:55", "DBMS"])))
+        assert "set" in u.effective_message.sent_text.lower()
+
+    def test_timetable_del(self, db):
+        with db() as session:
+            subj = seed_subject(session)
+            session.add(
+                TimetableSlot(subject_id=subj.id, day_of_week=DayOfWeek.MONDAY,
+                              start_time=time(9, 0), end_time=time(9, 55))
+            )
+            session.commit()
+        u = make_update(["del", "mon", "09:00"])
+        run(handlers.timetable(u, FakeContext(["del", "mon", "09:00"])))
+        assert "Removed" in u.effective_message.sent_text
+
+    def test_timetable_clear(self, db):
+        with db() as session:
+            subj = seed_subject(session)
+            session.add(
+                TimetableSlot(subject_id=subj.id, day_of_week=DayOfWeek.MONDAY,
+                              start_time=time(9, 0), end_time=time(9, 55))
+            )
+            session.commit()
+        u = make_update(["clear"])
+        run(handlers.timetable(u, FakeContext(["clear"])))
+        assert "Cleared" in u.effective_message.sent_text
+
+    def test_timetable_scan_begins_flow(self, db):
+        u = make_update(["scan"])
+        run(handlers.timetable(u, FakeContext(["scan"])))
+        assert "Send me a photo" in u.effective_message.sent_text
+
+    def test_academic_overview(self, db):
+        u = make_update()
+        run(handlers.academic(u, FakeContext()))
+        text = u.effective_message.sent_text
+        assert "Academic — everything in one place" in text
+        assert "No exams" in text
+        assert "No upcoming events" in text
+
+    def test_academic_exam_add(self, db):
+        with db() as session:
+            seed_subject(session)
+        u = make_update(["exam", "add", "DBMS", "2026-11-10"])
+        run(handlers.academic(u, FakeContext(["exam", "add", "DBMS", "2026-11-10"])))
+        assert "Added" in u.effective_message.sent_text
+
+    def test_academic_calendar_add(self, db):
+        u = make_update(["calendar", "add", "2026-08-15", "Holiday"])
+        run(handlers.academic(u, FakeContext(["calendar", "add", "2026-08-15", "Holiday"])))
+        assert "Holiday" in u.effective_message.sent_text
+
+    def test_academic_syllabus_set(self, db):
+        with db() as session:
+            seed_subject(session)
+        u = make_update(["syllabus", "DBMS", "18/25"])
+        run(handlers.academic(u, FakeContext(["syllabus", "DBMS", "18/25"])))
+        assert "72%" in u.effective_message.sent_text
+
+    def test_academic_unknown_mode_shows_usage(self, db):
+        u = make_update(["bogus"])
+        run(handlers.academic(u, FakeContext(["bogus"])))
+        assert "/academic exam" in u.effective_message.sent_text
+
+    def test_idea_tree_is_the_explorer(self, db):
+        run(handlers.idea(make_update(), FakeContext(["hello"])))
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["tree"])))
+        assert "🧠 Brain · 1 open" in u.effective_message.sent_text
+
+    def test_idea_tree_opens_folder(self, db):
+        run(handlers.idea(make_update(), FakeContext(["pomodoro plan"])))
+        run(handlers.idea(make_update(), FakeContext(["folder", "1", "projects"])))
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["tree", "projects"])))
+        assert "🧠 Brain — projects" in u.effective_message.sent_text
+
+    def test_idea_tree_tag_filter(self, db):
+        run(handlers.idea(make_update(), FakeContext(["learn SQL #study"])))
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["tree", "#study"])))
+        assert "learn SQL" in u.effective_message.sent_text
+
+    def test_idea_docs_mode(self, db):
+        run(handlers.idea(make_update(), FakeContext(["build a bot"])))
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["docs"])))
+        doc = u.effective_message.sent_document
+        assert doc is not None and doc.filename == "brain_plan.md"
+
+    def test_idea_vault_mode(self, db):
+        run(handlers.idea(make_update(), FakeContext(["build a bot"])))
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["vault"])))
+        doc = u.effective_message.sent_document
+        assert doc is not None and doc.filename == "brain_vault.zip"
+
+    def test_idea_docs_and_vault_empty(self, db):
+        u = make_update()
+        run(handlers.idea(u, FakeContext(["docs"])))
+        assert "No ideas yet" in u.effective_message.sent_text
+        u2 = make_update()
+        run(handlers.idea(u2, FakeContext(["vault"])))
+        assert "No ideas yet" in u2.effective_message.sent_text
+
+    def test_ask_why_routes_to_explainer(self, db, monkeypatch):
+        async def fake_explain(*args, **kwargs):
+            return "explainer answer"
+
+        monkeypatch.setattr(handlers, "explain_attendance", fake_explain)
+        with db() as session:
+            seed_subject(session, present=3, absent=1)
+        u = make_update(["why", "DBMS"])
+        run(handlers.ask(u, FakeContext(["why", "DBMS"])))
+        assert u.effective_message.sent_text == "explainer answer"
+
+    def test_ask_why_without_subject_falls_to_qa(self, db, monkeypatch):
+        async def fake_answer(question, world_state, history=None):
+            return f"answered: {question}"
+
+        monkeypatch.setattr(handlers, "answer_question", fake_answer)
+        u = make_update(["why", "is", "my", "attendance", "low"])
+        run(handlers.ask(u, FakeContext(["why", "is", "my", "attendance", "low"])))
+        assert u.effective_message.sent_text == "answered: why is my attendance low"

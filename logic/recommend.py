@@ -12,7 +12,7 @@ message. The bot never acts on these; the user taps the command.
 Rule of thumb baked into the priorities: attendance risk and a missing
 timetable beat everything; a live free gap and an approaching exam come
 next; idea care (chunking, filing) is proactive but low-pressure; the
-day-at-a-glance /status is the always-present floor.
+day-at-a-glance /today is the always-present floor.
 """
 
 from __future__ import annotations
@@ -71,17 +71,19 @@ def _exam_when(days: int) -> str:
 
 def recommend(situation: Situation) -> list[Suggestion]:
     """Ranked suggestions for this situation, sorted by priority (stable —
-    equal priorities keep rule order). Never empty: /status is the floor."""
+    equal priorities keep rule order). Never empty: /today is the floor."""
     out: list[Suggestion] = []
 
     if not situation.has_timetable:
-        out.append(Suggestion("/scan", "no timetable yet — import it from a photo", 0))
+        out.append(
+            Suggestion("/timetable scan", "no timetable yet — import it from a photo", 0)
+        )
 
     if situation.critical:
         names = ", ".join(situation.critical)
         out.append(
             Suggestion(
-                "/report", f"{names} — critically at risk, see the recovery plan", 0
+                "/today report", f"{names} — critically at risk, see the recovery plan", 0
             )
         )
     elif situation.at_risk:
@@ -89,7 +91,7 @@ def recommend(situation: Situation) -> list[Suggestion]:
         verb = "are slipping" if len(situation.at_risk) > 1 else "is slipping"
         out.append(
             Suggestion(
-                "/report", f"{names} {verb} — check your bunk allowance", 1
+                "/today report", f"{names} {verb} — check your bunk allowance", 1
             )
         )
 
@@ -99,7 +101,7 @@ def recommend(situation: Situation) -> list[Suggestion]:
         )
         out.append(
             Suggestion(
-                "/exam", f"{labels} — countdown and classes left", 1
+                "/academic exam", f"{labels} — countdown and classes left", 1
             )
         )
 
@@ -111,7 +113,7 @@ def recommend(situation: Situation) -> list[Suggestion]:
             covered, total = coverage_by[name]
             out.append(
                 Suggestion(
-                    f"/syllabus {name}",
+                    f"/academic syllabus {name}",
                     f"only {covered}/{total} topics done and the exam is coming",
                     2,
                 )
@@ -122,7 +124,7 @@ def recommend(situation: Situation) -> list[Suggestion]:
             priority = 0 if situation.gap_minutes >= GAP_SUGGEST_THRESHOLD else 2
             out.append(
                 Suggestion(
-                    "/activities",
+                    "/goal",
                     f"{situation.gap_minutes} free minutes now — see what's scheduled",
                     priority,
                 )
@@ -130,8 +132,8 @@ def recommend(situation: Situation) -> list[Suggestion]:
         else:
             out.append(
                 Suggestion(
-                    "/add <goal> <duration>",
-                    "free time — set a daily goal to fill it, e.g. /add DSA 30min",
+                    "/goal <goal> <duration>",
+                    "free time — set a daily goal to fill it, e.g. /goal DSA 30min",
                     2,
                 )
             )
@@ -150,7 +152,7 @@ def recommend(situation: Situation) -> list[Suggestion]:
         names = ", ".join(situation.unscheduled[:2])
         out.append(
             Suggestion(
-                "/activities", f"{names} didn't fit today — see the plan", 3
+                "/goal", f"{names} didn't fit today — see the plan", 3
             )
         )
 
@@ -158,7 +160,7 @@ def recommend(situation: Situation) -> list[Suggestion]:
         plural = "s" if situation.inbox_open != 1 else ""
         out.append(
             Suggestion(
-                "/ideas inbox", f"file your {situation.inbox_open} unfiled idea{plural}", 4
+                "/idea tree inbox", f"file your {situation.inbox_open} unfiled idea{plural}", 4
             )
         )
 
@@ -167,16 +169,18 @@ def recommend(situation: Situation) -> list[Suggestion]:
 
     if situation.events_today:
         names = ", ".join(situation.events_today)
-        out.append(Suggestion("/calendar", f"{names} — on the calendar today", 4))
+        out.append(
+            Suggestion("/academic calendar", f"{names} — on the calendar today", 4)
+        )
 
     if situation.open_ideas and situation.now.hour >= EVENING_HOUR:
         out.append(
             Suggestion(
-                "/docs", "wrap the day — export your brain as a markdown plan", 6
+                "/idea docs", "wrap the day — export your brain as a markdown plan", 6
             )
         )
 
-    out.append(Suggestion("/status", "your day at a glance", 9))
+    out.append(Suggestion("/today", "your day at a glance", 9))
     return sorted(out, key=lambda s: s.priority)
 
 

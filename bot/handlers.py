@@ -118,6 +118,125 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
+# --- umbrella commands (the 11-command surface) ---------------------------
+# Each umbrella dispatches a subcommand to the same handler the old flat
+# command used — identical behavior, one word to remember. The old flat
+# names remain registered as hidden aliases (bot/main.py + bot/commands.py).
+
+
+async def today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The day umbrella — /today, /today report, /today week, /today export.
+
+    /today              → your day at a glance (was /status)
+    /today report       → attendance risk report (was /report)
+    /today week         → weekly digest (was /digest)
+    /today export       → attendance CSV (was /export)
+    """
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    mode = args[0].lower() if args else ""
+    if mode == "report":
+        await report(update, context)
+        return
+    if mode in ("week", "digest"):
+        await digest(update, context)
+        return
+    if mode == "export":
+        await export(update, context)
+        return
+    if mode:
+        await update.effective_message.reply_text(messages.today_usage_text())
+        return
+    await status(update, context)
+
+
+async def goal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The goals umbrella — /goal, /goal add, /goal remove.
+
+    /goal                 → goals + today's plan (was /activities)
+    /goal add <n> <dur>   → set a goal (was /add; a bare /goal DSA 4h works too)
+    /goal remove <name>   → delete a goal (was /remove)
+
+    Note: the first word is a mode keyword, so a goal named 'add'/'remove'
+    can't be set via the bare form — use /goal add <name> … for those.
+    """
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args:
+        await activities(update, context)
+        return
+    mode = args[0].lower()
+    if mode in ("remove", "del", "delete", "rm"):
+        await remove_activity(update, context, args=args[1:])
+        return
+    if mode in ("add", "new", "set"):
+        await add_activity(update, context, args=args[1:])
+        return
+    # A bare goal spec — /goal DSA 4h means "add".
+    await add_activity(update, context, args=args)
+
+
+async def timetable(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The timetable umbrella — /timetable, /timetable scan, /timetable edit.
+
+    /timetable                       → the whole week + usage (was /edit)
+    /timetable scan                  → import from a photo (was /scan)
+    /timetable edit <day> <range> <subject> [room] → set a slot (was /edit)
+    /timetable del <day> <HH:MM>     → delete a slot
+    /timetable clear                 → wipe the timetable
+    """
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args:
+        await edit(update, context)
+        return
+    mode = args[0].lower()
+    if mode == "scan":
+        await scan(update, context)
+        return
+    if mode in ("edit", "set", "add"):
+        await edit(update, context, args=args[1:])
+        return
+    # del / clear / a bare slot spec — the edit handler parses those directly.
+    await edit(update, context, args=args)
+
+
+async def academic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The academic umbrella — /academic, exam, calendar, syllabus.
+
+    /academic                     → exams + calendar + syllabus in one view
+    /academic exam [add|del ...]  → exam countdowns (was /exam)
+    /academic calendar [add|del|scan ...] → calendar (was /calendar)
+    /academic syllabus [<sub> <c>/<t>]    → coverage (was /syllabus)
+    """
+    if not await _authorized(update):
+        return
+    args = list(context.args or [])
+    if not args:
+        with SessionLocal() as db:
+            exams = list_exams(db)
+            events = list_events(db)
+            rows = list_coverage(db)
+            # Render inside the session — coverage rows reference subjects.
+            text = messages.academic_overview_text(exams, events, rows)
+        await update.effective_message.reply_text(text)
+        return
+    mode = args[0].lower()
+    if mode in ("exam", "exams"):
+        await exam(update, context, args=args[1:])
+        return
+    if mode in ("calendar", "cal"):
+        await calendar(update, context, args=args[1:])
+        return
+    if mode in ("syllabus", "coverage"):
+        await syllabus(update, context, args=args[1:])
+        return
+    await update.effective_message.reply_text(messages.academic_usage_text())
+
+
 async def recommend(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """The agentic /recommend: the best command for right now.
 
@@ -151,23 +270,39 @@ async def silent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Slice G: read-only Q&A over computed facts, with conversation memory.
+    """Slice G + the explainer: /ask <question> or /ask why <subject>.
 
-    The LLM only reasons over the rendered world state (attendance,
-    timetable, gaps) — it never writes anything. Falls back to a
-    deterministic digest without GROQ_API_KEY.
+    /ask why <subject> routes to the dedicated attendance explainer when
+    the subject resolves (e.g. /ask why DBMS); otherwise 'why …' is just
+    a normal Q&A question. The LLM only reasons over the rendered world
+    state — it never writes anything. Falls back to a deterministic digest
+    without GROQ_API_KEY.
     """
     if not await _authorized(update):
         return
     chat_id = update.effective_chat.id
-    question = " ".join(context.args).strip()
+    args = list(context.args or [])
+    question = " ".join(args).strip()
     if not question:
-        await update.effective_message.reply_text(
-            "Usage: /ask <question>\n"
-            "E.g. /ask which subject can I safely skip this week?\n"
-            "I'm read-only — I answer from computed facts, I never change anything."
-        )
+        await update.effective_message.reply_text(messages.ask_usage_text())
         return
+    if args[0].lower() == "why" and len(args) > 1:
+        subject_arg = " ".join(args[1:]).strip()
+        snap = subject_name = None
+        with SessionLocal() as db:
+            subject = find_subject(db, subject_arg)
+            if subject is not None:
+                present, held = counts_for_subject(db, subject)
+                if held:
+                    snap = attendance_snapshot(
+                        present, held, target=subject.target_attendance_percentage
+                    )
+                    subject_name = subject.name
+        if snap is not None:
+            # LLM calls never hold a DB connection (convention, cf. /why).
+            explanation = await explain_attendance(subject_name, snap)
+            await update.effective_message.reply_text(explanation)
+            return
     now = local_now().time()
     with SessionLocal() as db:
         world_state = build_world_state(db, now)
@@ -334,12 +469,18 @@ def _parse_duration(raw: str) -> int | None:
     return value  # bare minutes, 'min', or 'm'
 
 
-async def add_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Slice H/I: add a daily goal — /add DSA 4h, /add Japanese 30min,
-    /add DSA 4h min 1h (viable-effort floor for negotiation)."""
+async def add_activity(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str] | None = None
+) -> None:
+    """Slice H/I: add a daily goal — /goal add DSA 4h, /goal add Japanese
+    30min, /goal add DSA 4h min 1h (viable-effort floor for negotiation).
+
+    `args` is an optional override used by the /goal umbrella (the old flat
+    /add alias passes nothing and parses context.args as before).
+    """
     if not await _authorized(update):
         return
-    args = list(context.args or [])
+    args = list(args if args is not None else context.args or [])
     if not args:
         await update.effective_message.reply_text(messages.activity_usage_text())
         return
@@ -391,13 +532,15 @@ async def activities(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
 
 
-async def remove_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Slice H: delete a daily goal — /remove DSA."""
+async def remove_activity(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str] | None = None
+) -> None:
+    """Slice H: delete a daily goal — /goal remove DSA."""
     if not await _authorized(update):
         return
-    name = " ".join(context.args).strip()
+    name = " ".join(args if args is not None else (context.args or [])).strip()
     if not name:
-        await update.effective_message.reply_text("Usage: /remove <name> — e.g. /remove DSA")
+        await update.effective_message.reply_text("Usage: /goal remove <name> — e.g. /goal remove DSA")
         return
     with SessionLocal() as db:
         removed = delete_activity(db, name)
@@ -471,7 +614,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """The brain inbox — /idea, /idea <id>, /idea <text...>,
-    /idea view|edit|done|del <id> [text...]."""
+    /idea view|edit|done|del <id> [text...], plus the umbrella modes
+    /idea tree|docs|vault (the old /ideas, /docs, /vault commands).
+
+    Note: 'tree'/'docs'/'vault' as the first word are reserved modes — an
+    idea whose text starts with one of those words must be saved with the
+    leading word rewritten (rare; the buttons stay one-tap either way).
+    """
     if not await _authorized(update):
         return
     args = list(context.args or [])
@@ -516,6 +665,19 @@ async def idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await update.effective_message.reply_text(messages.idea_not_found_text(idea_id))
             return
         await update.effective_message.reply_text(messages.idea_moved_text(idea_id, folder))
+        return
+
+    if first in ("tree", "explore"):
+        # /idea tree [folder|#tag|inbox] — the explorer (was /ideas).
+        await ideas(update, context, args=args[1:])
+        return
+    if first == "docs":
+        # /idea docs — export the brain as a markdown plan (was /docs).
+        await docs(update, context)
+        return
+    if first == "vault":
+        # /idea vault — export the brain as an Obsidian vault ZIP (was /vault).
+        await vault(update, context)
         return
 
     if first in ("view", "edit", "done", "del", "delete", "tag"):
@@ -598,19 +760,24 @@ async def idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-async def ideas(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def ideas(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str] | None = None
+) -> None:
     """The brain's explorer — Obsidian-style, tree first.
 
-    /ideas            → folder tree (Inbox + nested folders with open counts);
-                       falls back to the flat inbox list when nothing is
-                       filed yet, so a new user still sees their ideas.
-    /ideas <folder>   → one folder's ideas (extra args join the path, so
-                       '/ideas study notes' opens 'study notes').
-    /ideas <#tag>     → ideas carrying that tag (must be the whole command).
+    Reached via /idea tree (umbrella), or the hidden /ideas alias.
+
+    /idea tree               → folder tree (Inbox + nested folders with open
+                               counts); falls back to the flat inbox list when
+                               nothing is filed yet, so a new user still sees
+                               their ideas.
+    /idea tree <folder>      → one folder's ideas (extra args join the path, so
+                               '/idea tree study notes' opens 'study notes').
+    /idea tree <#tag>        → ideas carrying that tag (must be the whole arg).
     """
     if not await _authorized(update):
         return
-    args = list(context.args or [])
+    args = list(args if args is not None else context.args or [])
     chat_id = update.effective_chat.id
     if args and args[0].startswith("#"):
         # Tag filter — a tag is the whole command; extra words are ambiguous.
@@ -670,7 +837,7 @@ async def ideas(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def docs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Compile the brain into a markdown plan document (/docs)."""
+    """Compile the brain into a markdown plan document (/idea docs)."""
     if not await _authorized(update):
         return
     with SessionLocal() as db:
@@ -687,7 +854,7 @@ async def docs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def vault(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Export the brain as an Obsidian vault — a ZIP of .md notes, one per
-    idea at its folder path, with frontmatter and [[wiki-links]] (/vault).
+    idea at its folder path, with frontmatter and [[wiki-links]] (/idea vault).
     """
     if not await _authorized(update):
         return
@@ -724,7 +891,7 @@ async def inspire(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         rows = _idea_snapshot(list_ideas(db, update.effective_chat.id, tag=tag))
     if tag and not rows:
         await update.effective_message.reply_text(
-            f"🧠 No ideas tagged #{tag}. Use /ideas to see your tags."
+            f"🧠 No ideas tagged #{tag}. Use /idea tree to see your tags."
         )
         return
     if not topic and not any(i.status == "open" for i in rows):
@@ -737,13 +904,16 @@ async def inspire(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def why(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """LLM explanation of whether to attend a subject (Slice E).
 
+    The advertised path is /ask why <subject>; the /why alias still works.
     Falls back to a deterministic template when GROQ_API_KEY is not set.
     """
     if not await _authorized(update):
         return
     arg = (context.args[0] if context.args else "").strip()
     if not arg:
-        await update.effective_message.reply_text("Usage: /why <subject name or code>\nE.g. /why DBMS")
+        await update.effective_message.reply_text(
+            "Usage: /ask why <subject name or code>\nE.g. /ask why DBMS"
+        )
         return
     with SessionLocal() as db:
         subject = find_subject(db, arg)
@@ -819,7 +989,7 @@ async def _handle_scan_callback(query, data: str) -> None:
     if action == "apply":
         pending = scan_flow.take(chat_id)
         if pending is None:
-            await query.edit_message_text("This scan has expired — run /scan again.")
+            await query.edit_message_text("This scan has expired — run /timetable scan again.")
             return
         with SessionLocal() as db:
             result = apply_timetable(db, pending.parsed)
@@ -908,7 +1078,7 @@ async def _handle_calscan_callback(query, data: str) -> None:
     if action == "apply":
         pending = calendar_scan_flow.take(chat_id)
         if pending is None:
-            await query.edit_message_text("This scan has expired — run /calendar scan again.")
+            await query.edit_message_text("This scan has expired — run /academic calendar scan again.")
             return
         with SessionLocal() as db:
             result = apply_parsed_events(db, pending.events)
@@ -926,17 +1096,21 @@ async def _handle_calscan_callback(query, data: str) -> None:
 # --- manual timetable editing (/edit) ---------------------------------------
 
 
-async def edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def edit(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str] | None = None
+) -> None:
     """Fix a single timetable slot without re-scanning a photo.
 
-    /edit                     → list the timetable + usage
-    /edit <day> <HH:MM-HH:MM> <subject> [room]   → set/replace a slot
-    /edit del <day> <HH:MM>   → delete a slot
-    /edit clear               → wipe the timetable
+    Reached via /timetable (umbrella) or the hidden /edit alias.
+
+    /timetable                      → list the timetable + usage
+    /timetable edit <day> <HH:MM-HH:MM> <subject> [room] → set/replace a slot
+    /timetable del <day> <HH:MM>    → delete a slot
+    /timetable clear                → wipe the timetable
     """
     if not await _authorized(update):
         return
-    args = list(context.args or [])
+    args = list(args if args is not None else context.args or [])
     if not args:
         with SessionLocal() as db:
             slots = list_slots(db)
@@ -994,11 +1168,13 @@ async def edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # --- exams (/exam) ----------------------------------------------------------
 
 
-async def exam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Exam countdowns — /exam, /exam add, /exam del."""
+async def exam(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str] | None = None
+) -> None:
+    """Exam countdowns — /academic exam, add, del (or the hidden /exam alias)."""
     if not await _authorized(update):
         return
-    args = list(context.args or [])
+    args = list(args if args is not None else context.args or [])
     if not args or args[0].lower() in ("list",):
         with SessionLocal() as db:
             exams = list_exams(db)
@@ -1049,11 +1225,14 @@ async def exam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # --- academic calendar (/calendar) -------------------------------------------
 
 
-async def calendar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Academic calendar — /calendar, add, del, scan (photo ingestion)."""
+async def calendar(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str] | None = None
+) -> None:
+    """Academic calendar — /academic calendar, add, del, scan (photo
+    ingestion) — or the hidden /calendar alias."""
     if not await _authorized(update):
         return
-    args = list(context.args or [])
+    args = list(args if args is not None else context.args or [])
     if not args or args[0].lower() == "list":
         with SessionLocal() as db:
             events = list_events(db)
@@ -1126,11 +1305,14 @@ async def export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # --- syllabus coverage (/syllabus) -------------------------------------------
 
 
-async def syllabus(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Syllabus coverage — /syllabus, /syllabus <subject> <covered>/<total>."""
+async def syllabus(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str] | None = None
+) -> None:
+    """Syllabus coverage — /academic syllabus, /academic syllabus <subject>
+    <covered>/<total> — or the hidden /syllabus alias."""
     if not await _authorized(update):
         return
-    args = list(context.args or [])
+    args = list(args if args is not None else context.args or [])
     if not args:
         with SessionLocal() as db:
             rows = list_coverage(db)

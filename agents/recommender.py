@@ -53,7 +53,7 @@ def template_recommend(suggestions: list[Suggestion]) -> str:
     lines.extend(f"  {s.command} — {s.reason}" for s in suggestions[:3])
     lines.append("")
     lines.append(
-        "Tip: /status shows the whole day · /recommend re-asks me anytime."
+        "Tip: /today shows the whole day · /recommend re-asks me anytime."
     )
     return "\n".join(lines)
 
