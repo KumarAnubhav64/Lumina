@@ -285,7 +285,9 @@ erDiagram
    exhaustively unit-testable.
 6. **All user-facing clocks are `TIMEZONE` wall-clock** (via `app/time.py`)
    — never UTC, never the container's local time.
-7. **Only `/timetable` uses HTML parse mode** — a fully-escaped `<pre>`
-   block; every other message is plain text, so Telegram can never reject
-   or mangle a reply. New HTML messages must follow the same
-   escape-everything rule (`bot/formatting.py`).
+7. **Only two views use HTML parse mode** — `/timetable` and the syllabus
+   coverage table, both fully-escaped `<pre>` blocks (the `/academic`
+   overview escapes its plain sections to join one safely); every other
+   message is plain text, so Telegram can never reject or mangle a reply.
+   New HTML messages must follow the same escape-everything rule
+   (`bot/formatting.py` + the shared `_aligned_table` in `messages.py`).

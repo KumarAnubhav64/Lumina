@@ -975,6 +975,27 @@ class TestUmbrellaCommands:
         run(handlers.academic(u, FakeContext(["bogus"])))
         assert "/academic exam" in u.effective_message.sent_text
 
+    def test_academic_overview_sends_html_parse_mode_for_the_table(self, db):
+        # The syllabus section is a <pre> table — the overview must be sent
+        # with HTML parse mode for it to render.
+        with db() as session:
+            subj = Subject(name="DBMS", code="DBMS301")
+            session.add(subj)
+            session.flush()  # subject_id FK needs the id before the coverage row
+            session.add(SubjectCoverage(subject_id=subj.id, covered_topics=18, total_topics=25))
+            session.commit()
+        u = make_update()
+        run(handlers.academic(u, FakeContext()))
+        assert u.effective_message.sent_kwargs.get("parse_mode") == "HTML"
+        assert "<pre>" in u.effective_message.sent_text
+        assert "🟡" in u.effective_message.sent_text  # 18/25 = ON_TRACK dot
+
+    def test_academic_syllabus_list_sends_html_parse_mode(self, db):
+        u = make_update(["syllabus"])
+        run(handlers.academic(u, FakeContext(["syllabus"])))
+        assert u.effective_message.sent_kwargs.get("parse_mode") == "HTML"
+        assert "No syllabus coverage set" in u.effective_message.sent_text
+
     def test_idea_tree_is_the_explorer(self, db):
         run(handlers.idea(make_update(), FakeContext(["hello"])))
         u = make_update()

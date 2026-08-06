@@ -115,13 +115,15 @@ def academic_overview_text(exams, events, rows) -> str:
 
     Takes the same pre-rendered inputs as the three list functions; rows
     must already be loaded inside the session (subject relationships).
+    The syllabus section is a <pre> table (HTML parse mode), so the plain
+    sections are escaped here to keep the whole message HTML-safe.
     """
     return "\n\n".join(
         [
             "📚 Academic — everything in one place:",
-            exam_list_text(exams),
-            calendar_list_text(events),
-            syllabus_list_text(rows),
+            _html_safe(exam_list_text(exams)),
+            _html_safe(calendar_list_text(events)),
+            syllabus_list_text(rows),  # already HTML-safe (<pre> table or escaped empty state)
         ]
     )
 
@@ -775,13 +777,48 @@ def _truncate_cell(cell: str, width: int) -> str:
     return out + "…"
 
 
-_MAX_SUBJECT_WIDTH = 18
-_MAX_ROOM_WIDTH = 8
+_MAX_SUBJECT_WIDTH = 14
+_MAX_ROOM_WIDTH = 5
+_COLUMN_GAP = 2  # spaces between columns
+
+
+def _aligned_table(
+    headers: tuple[str, ...],
+    rows: list[list[str]],
+    caps: tuple[int | None, ...] | None = None,
+) -> str:
+    """A compact aligned table in the shared header-rule style.
+
+    Every line is exactly the same display width, and with `caps` set the
+    table stays under ~40 display cells so a phone renders it unwrapped
+    (a wide <pre> table wraps into a wall of text and reads slower than a
+    plain list). Cells over their cap truncate with '…'.
+    """
+    if caps is None:
+        caps = (None,) * len(headers)
+    prepared = [
+        [
+            _truncate_cell(cell, caps[i]) if caps[i] else cell
+            for i, cell in enumerate(row)
+        ]
+        for row in rows
+    ]
+    widths = [
+        max(_disp_width(header), *(_disp_width(row[i]) for row in prepared))
+        for i, header in enumerate(headers)
+    ]
+    gap = " " * _COLUMN_GAP
+    lines = [
+        gap.join(_pad_cell(h, w) for h, w in zip(headers, widths)),
+        gap.join("─" * w for w in widths),
+    ]
+    for row in prepared:
+        lines.append(gap.join(_pad_cell(c, w) for c, w in zip(row, widths)))
+    return "\n".join(lines)
 
 
 def _timetable_table(slots: list[TimetableSlot]) -> str:
-    """The week as an aligned box-drawing table (sorted by day then start)."""
-    headers = ("Day", "Time", "Subject", "Room")
+    """The week as a compact, aligned table (sorted by day then start)."""
     rows = []
     for slot in slots:
         subject = slot.subject.name
@@ -789,29 +826,19 @@ def _timetable_table(slots: list[TimetableSlot]) -> str:
             subject += " 🧪"
         rows.append(
             [
-                slot.day_of_week.value.title(),
+                # Enum values are uppercase full names ("MONDAY") — title()
+                # then the first 3 letters gives the standard abbreviation.
+                slot.day_of_week.value.title()[:3],
                 f"{slot.start_time.strftime('%H:%M')}-{slot.end_time.strftime('%H:%M')}",
-                _truncate_cell(subject, _MAX_SUBJECT_WIDTH),
-                _truncate_cell(slot.room_number or "—", _MAX_ROOM_WIDTH),
+                subject,
+                slot.room_number or "—",
             ]
         )
-    widths = [
-        max(_disp_width(header), *(_disp_width(row[i]) for row in rows))
-        for i, header in enumerate(headers)
-    ]
-
-    def rule(left: str, mid: str, right: str) -> str:
-        return left + mid.join("─" * (w + 2) for w in widths) + right
-
-    lines = [
-        rule("┌", "┬", "┐"),
-        "│ " + " │ ".join(_pad_cell(h, w) for h, w in zip(headers, widths)) + " │",
-        rule("├", "┼", "┤"),
-    ]
-    for row in rows:
-        lines.append("│ " + " │ ".join(_pad_cell(c, w) for c, w in zip(row, widths)) + " │")
-    lines.append(rule("└", "┴", "┘"))
-    return "\n".join(lines)
+    return _aligned_table(
+        ("Day", "Time", "Subject", "Room"),
+        rows,
+        caps=(None, None, _MAX_SUBJECT_WIDTH, _MAX_ROOM_WIDTH),
+    )
 
 
 def timetable_text(slots: list[TimetableSlot]) -> str:
@@ -1007,17 +1034,47 @@ def syllabus_set_text(name: str, snapshot: CoverageSnapshot) -> str:
     )
 
 
+_SYLLABUS_STATUS_ICON = {"AHEAD": "🟢", "ON_TRACK": "🟡", "BEHIND": "🔴"}
+
+
+def _html_safe(text: str) -> str:
+    """Escape text so it survives Telegram's HTML parse mode.
+
+    Every part of a message sent with parse_mode='HTML' must go through
+    this (or be an already-escaped <pre> block) — a stray '<' would make
+    Telegram reject the whole message.
+    """
+    return html.escape(text)
+
+
 def syllabus_list_text(rows: list[tuple]) -> str:
+    """Syllabus coverage as a compact <pre> table (HTML parse mode).
+
+    Returns HTML-safe text in every case (the empty state is escaped), so
+    callers can always send it with parse_mode='HTML' — including inside
+    the /academic overview message. Status words become one-glance dots
+    (🟢 AHEAD · 🟡 ON_TRACK · 🔴 BEHIND).
+    """
     if not rows:
-        return "No syllabus coverage set. Use /academic syllabus <subject> <covered>/<total>."
-    lines = ["📚 Syllabus coverage:"]
-    for subject, snapshot in rows:
-        lines.append(
-            f"  {subject.name}: {snapshot.covered}/{snapshot.total} "
-            f"({snapshot.percentage:.0f}%) — {snapshot.status} "
-            f"{bar(snapshot.percentage)}"
+        return _html_safe(
+            "No syllabus coverage set. Use /academic syllabus <subject> <covered>/<total>."
         )
-    return "\n".join(lines)
+    table_rows = [
+        [
+            subject.name,
+            str(snapshot.covered),
+            str(snapshot.total),
+            f"{snapshot.percentage:.0f}%",
+            _SYLLABUS_STATUS_ICON.get(snapshot.status, "·"),
+        ]
+        for subject, snapshot in rows
+    ]
+    table = _aligned_table(
+        ("Subject", "Done", "Total", "Pct", "Status"),
+        table_rows,
+        caps=(12, None, None, None, None),
+    )
+    return "📚 Syllabus coverage:\n" + "<pre>" + _html_safe(table) + "</pre>"
 
 
 # --- weekly digest (/digest) ------------------------------------------------

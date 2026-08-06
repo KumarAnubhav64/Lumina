@@ -232,11 +232,12 @@ class TestEditMessages:
         ]
         text = messages.timetable_text(slots)
         assert text.startswith("<pre>") and text.endswith("</pre>")
-        assert "Monday" in text and "Tuesday" in text
+        assert "Mon" in text and "Tue" in text  # compact 3-letter days
+        assert "Monday" not in text
         assert "09:00-09:55" in text
         assert "DBMS 🧪" in text  # lab marker stays, inside its own cell
         assert "R-101" in text
-        assert "─" in text and "│" in text  # real table borders
+        assert "─" in text  # header rule under the column names
 
     def test_timetable_table_escapes_html(self):
         tricky = Subject(name="C & C++ <3", code="CS-1")
@@ -253,21 +254,27 @@ class TestEditMessages:
     def test_timetable_table_alignment_survives_wide_emoji(self):
         # The 🧪 lab marker is a 2-cell emoji — padding must still line every
         # grid line up at the same display width (ragged tables are noise).
+        # The long subject also forces the subject column to its 14-cell cap,
+        # so the table is at full width and the phone-fit invariant is real.
         dbms = Subject(name="DBMS", code="CS-3001")
-        dsa = Subject(name="DSA", code="CS-3007")
+        cgl = Subject(name="Computer Graphics Lab", code="CS-3101")
         slots = [
             TimetableSlot(
                 subject=dbms, day_of_week=DayOfWeek.MONDAY,
                 start_time=time(9, 0), end_time=time(9, 55), room_number="R-101", is_lab=True,
             ),
             TimetableSlot(
-                subject=dsa, day_of_week=DayOfWeek.MONDAY,
-                start_time=time(10, 0), end_time=time(10, 55), room_number="R-202", is_lab=False,
+                subject=cgl, day_of_week=DayOfWeek.WEDNESDAY,
+                start_time=time(14, 30), end_time=time(16, 25), room_number="R-202", is_lab=False,
             ),
         ]
         body = messages.timetable_text(slots)[len("<pre>"):-len("</pre>")]
         widths = {messages._disp_width(line) for line in body.splitlines()}
         assert len(widths) == 1  # every line is exactly as wide as the others
+        # The whole point: even at full width the grid fits ~40 display cells
+        # so a phone renders it unwrapped (a wide <pre> table wraps and reads
+        # slower).
+        assert next(iter(widths)) <= 40
 
     def test_disp_width_counts_zero_width_marks_as_zero(self):
         # U+FE0F (variation selector) renders as part of the emoji — it must
@@ -337,11 +344,62 @@ class TestSyllabusMessages:
         text = messages.syllabus_set_text("DBMS", snap)
         assert "DBMS syllabus: 18/25 (72%) — ON_TRACK" in text
 
-    def test_list_text(self):
+    def test_list_text_is_a_pre_table(self):
         dbms = Subject(name="DBMS", code="CS-3001")
         snap = CoverageSnapshot(20, 25, 80.0, "AHEAD")
         text = messages.syllabus_list_text([(dbms, snap)])
-        assert "DBMS: 20/25 (80%) — AHEAD" in text
+        assert text.startswith("📚 Syllabus coverage:")
+        assert "<pre>" in text and text.endswith("</pre>")
+        assert "DBMS" in text and "80%" in text
+        assert "🟢" in text  # AHEAD -> one-glance status dot
+
+    def test_list_text_empty_is_escaped(self):
+        text = messages.syllabus_list_text([])
+        assert "No syllabus coverage set" in text
+        assert "&lt;subject&gt;" in text  # safe to send with parse_mode=HTML
+
+    def test_syllabus_table_alignment_stays_compact(self):
+        # Status dots are wide emoji — padding must still line every grid
+        # line up, and a long subject forces the 12-cell cap so the phone-
+        # fit invariant is exercised at full width.
+        dbms = Subject(name="DBMS", code="CS-3001")
+        net = Subject(name="Computer Networks", code="CS-305")
+        rows = [
+            (dbms, CoverageSnapshot(20, 25, 80.0, "AHEAD")),
+            (net, CoverageSnapshot(5, 20, 25.0, "BEHIND")),
+        ]
+        text = messages.syllabus_list_text(rows)
+        assert "🟢" in text and "🔴" in text
+        body = text.split("<pre>")[1].split("</pre>")[0]
+        widths = {messages._disp_width(line) for line in body.splitlines()}
+        assert len(widths) == 1  # every line is exactly as wide as the others
+        assert next(iter(widths)) <= 40
+
+    def test_syllabus_table_escapes_html_cells(self):
+        tricky = Subject(name="C & C++ <3", code="CS-1")
+        snap = CoverageSnapshot(5, 20, 25.0, "BEHIND")
+        text = messages.syllabus_list_text([(tricky, snap)])
+        assert "&amp;" in text and "&lt;" in text  # escaped inside <pre>
+        assert "<3" not in text
+
+    def test_syllabus_table_wider_numbers_auto_fit(self):
+        # Multi-digit Done/Total widen their columns — the table must still
+        # stay perfectly aligned (no fixed-width assumptions).
+        dbms = Subject(name="DBMS", code="CS-3001")
+        snap = CoverageSnapshot(105, 120, 87.5, "AHEAD")
+        text = messages.syllabus_list_text([(dbms, snap)])
+        assert "105" in text and "120" in text
+        body = text.split("<pre>")[1].split("</pre>")[0]
+        widths = {messages._disp_width(line) for line in body.splitlines()}
+        assert len(widths) == 1
+
+    def test_academic_overview_escapes_plain_sections(self):
+        # Exam/calendar usage strings carry <subject>-style placeholders;
+        # they're escaped so the joined overview survives parse_mode=HTML.
+        text = messages.academic_overview_text([], [], [])
+        assert "Academic — everything in one place" in text
+        assert "&lt;subject&gt;" in text and "&lt;YYYY-MM-DD&gt;" in text
+        assert "<subject>" not in text
 
 
 class TestPlanScaledText:

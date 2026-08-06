@@ -405,24 +405,28 @@ syntax. Three rules live in `bot/formatting.py`:
 - **Numbers become charts.** Attendance reports, risk alerts, syllabus
   coverage, and the weekly digest render every percentage as a one-glance
   bar: `78%` → `████████░░`.
-- **`/timetable` is a real table.** The *one* message that uses Telegram
-  HTML parse mode: the week renders as an aligned monospace `<pre>` grid —
-  the only place actual columns survive in a Telegram chat:
+- **Tables where they count.** Two views use Telegram HTML parse mode
+  (the only messages that do): `/timetable` and the syllabus coverage
+  table in `/academic`. Both are compact aligned monospace `<pre>` tables
+  — the only place actual columns survive in a Telegram chat — built by
+  one shared helper (`_aligned_table`). They're deliberately narrow
+  (≈40 display cells, 3-letter days, header rule only, no per-row
+  borders) so they render unwrapped on a phone screen:
 
   ```
-  ┌───────────┬─────────────┬──────────────┬───────┐
-  │ Day       │ Time        │ Subject      │ Room  │
-  ├───────────┼─────────────┼──────────────┼───────┤
-  │ Monday    │ 09:00-09:55 │ DBMS 🧪      │ R-101 │
-  │ Wednesday │ 09:00-09:55 │ DBMS         │ R-105 │
-  └───────────┴─────────────┴──────────────┴───────┘
+  Day  Time         Subject  Room
+  ───  ───────────  ───────  ─────
+  Mon  09:00-09:55  DBMS 🧪  R-101
+  Wed  09:00-09:55  DBMS     R-105
   ```
 
-  Every cell is HTML-escaped (a subject named `C & C++` can't break the
-  markup — the usage hint below the table is escaped too), padding is
+  The syllabus table shows `Done / Total / Pct` with one-glance status
+  dots (`🟢 AHEAD · 🟡 ON_TRACK · 🔴 BEHIND`). Every cell is
+  HTML-escaped (a subject named `C & C++` can't break the markup — the
+  `/academic` overview escapes its plain sections too), padding is
   display-width-aware so the 🧪 emoji never knocks a column out of line,
   and over-long subjects truncate with `…`. See `docs/tradeoffs.md` §6.6
-  for why this is the only HTML message in the whole bot.
+  for why these are the only HTML messages in the whole bot.
 
 ## Timezone
 

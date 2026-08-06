@@ -224,7 +224,9 @@ async def academic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             rows = list_coverage(db)
             # Render inside the session — coverage rows reference subjects.
             text = messages.academic_overview_text(exams, events, rows)
-        await update.effective_message.reply_text(text)
+        # The syllabus section is a <pre> table — the overview is escaped
+        # end-to-end (see academic_overview_text), so HTML parse mode is safe.
+        await update.effective_message.reply_text(text, parse_mode="HTML")
         return
     mode = args[0].lower()
     if mode in ("exam", "exams"):
@@ -1361,7 +1363,8 @@ async def syllabus(
             rows = list_coverage(db)
             # Render inside the session — same detached-relationship rule.
             text = messages.syllabus_list_text(rows)
-        await update.effective_message.reply_text(text)
+        # The syllabus view is a <pre> table (HTML parse mode, fully escaped).
+        await update.effective_message.reply_text(text, parse_mode="HTML")
         return
     slash_idx = next(
         (

@@ -288,15 +288,21 @@ prompts request plain text too, so the sanitizer is a safety net (applied
 on the bot *and* the `/api/*` surfaces). Percentages in reports, risk
 alerts, syllabus, and the digest render as `█`/`░` bar charts.
 
-The single exception is **`/timetable`**: a box-drawing `<pre>` block sent
-with `parse_mode="HTML"` — the one place real columns survive in a chat.
-Every cell *and* the usage hint below are `html.escape`d, and padding is
-display-width-aware (emoji/CJK cost 2 cells, variation selectors cost 0)
-so the 🧪 lab marker can't misalign the grid; over-long subjects truncate
-with `…`. Cost: one special-cased message — any future HTML message must
-follow the same escape-everything rule — and columns are kept compact
-because a wide `<pre>` table wraps on narrow phone screens and reads
-slower than the plain list it replaced.
+The exceptions are **`/timetable`** and the **syllabus coverage** view
+(`/academic syllabus` and the `/academic` overview): lightweight
+header-rule `<pre>` tables sent with `parse_mode="HTML"` — the only place
+real columns survive in a chat. Both share one builder
+(`messages._aligned_table`) and are kept **narrow on purpose** (3-letter
+days, capped columns, no per-row borders — ≈40 display cells total): a
+wide `<pre>` table wraps on narrow phone screens and reads slower than
+the plain list it replaced, so the compact shape is what keeps it fast to
+read. Every cell is `html.escape`d — and in the `/academic` overview the
+plain exam/calendar sections are escaped too, so the joined message stays
+valid HTML. Padding is display-width-aware (emoji/CJK cost 2 cells,
+variation selectors cost 0) so the 🧪 lab marker or 🟢 status dots can't
+misalign the grid; over-long subjects truncate with `…`. Cost: two
+special-cased messages — any future HTML message must follow the same
+escape-everything rule.
 
 ---
 
