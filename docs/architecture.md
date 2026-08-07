@@ -55,12 +55,20 @@ flowchart TB
         TR["triggers.py — proactive specs (5-min job loop)"]
         MSG["messages.py — pure text + inline keyboards"]
         FMT["formatting.py — clean_agent_text · ██ bar charts"]
+        SEND["send.py — send_guarded · run_completion<br/>(durable retry wrapper + dedupe marks)"]
         FLOWS["scan_flow / calendar_scan_flow<br/>in-memory confirm state"]
     end
 
     subgraph SVC["services/ — owns all DB access patterns"]
         DOMAIN["domain services<br/>attendance · timetable · activity · exam ·<br/>calendar · coverage · edit · digest · export"]
         VIS["vision.py — shared Groq image plumbing"]
+        REDIS["redis_backend.py — one RedisLike interface<br/>Upstash · Memory · get_redis"]
+        RQ["retry_queue.py — durable send-retry<br/>envelope · backoff · drain · breaker · dead-letter"]
+        CACHE["cache.py — namespaced TTL cache"]
+    end
+
+    subgraph EXT["External state"]
+        RS[("Upstash serverless Redis<br/>sorted set · strings · TTL")]
     end
 
     subgraph LOGIC["logic/ — pure deterministic core (no DB, no I/O)"]
@@ -87,6 +95,10 @@ flowchart TB
     MSG --> FMT
     H --> FLOWS
     TR --> H
+    H --> SEND
+    TR --> SEND
+    SEND --> SVC
+    SEND --> RQ
     H --> SVC
     TR --> SVC
     SVC --> PURE
@@ -97,6 +109,10 @@ flowchart TB
     VIS --> GQ
     EXP --> GQ
     ASK --> GQ
+    RQ --> REDIS
+    REDIS --> RS
+    CACHE -. "in-process (default)" .-> MC["MemoryCache<br/>(thread-safe TTL dict)"]
+    CACHE -. "multi-instance future" .-> REDIS
 ```
 
 ## 3. The four data flows
@@ -118,8 +134,13 @@ The model proposes; deterministic code decides.
 **3 · Proactive triggers (every 5 min).**
 The PTB job queue calls `bot/triggers.py`, which returns *specs*
 (attendance prompts, gap nudges, risk alert, weekly digest) — never
-messages. `bot/main.py` applies nudge discipline and dedupe keys
-(`interaction_logs`), sends, and marks each event sent.
+messages. `bot/main.py` sends each through `bot/send.py::send_guarded`
+(Slice O): on success it runs the dedupe completion (`mark_*_sent`); on a
+transient Telegram error it enqueues a durable retry envelope in Upstash;
+`Forbidden`/`BadRequest` are dropped + logged. A 20-s drainer job (plus a
+boot-time sweep and a webhook-push backup) re-sends due envelopes with
+backoff and runs the same completion on confirmed delivery — so the
+one-shot guarantee holds even across retries.
 
 **4 · REST API.**
 `/api/*` endpoints are thin wrappers over the same services the bot uses,
@@ -266,8 +287,9 @@ erDiagram
 | Layer | Path | Responsibility | Talks to the DB? |
 | --- | --- | --- | --- |
 | API + bot host | `app/` | FastAPI app, `/webhook`, REST endpoints, lifespan (boots bot + webhook); `time.py` renders the `TIMEZONE` wall clock | Opens sessions, delegates to services |
-| Telegram surface | `bot/` | Parse updates, reply, run the trigger loop, in-memory confirm flows; `formatting.py` sanitizes LLM text and renders bar charts | Opens short sessions, delegates to services |
+| Telegram surface | `bot/` | Parse updates, reply, run the trigger loop, in-memory confirm flows; `formatting.py` sanitizes LLM text and renders bar charts; `send.py` wraps every trigger send with a durable retry | Opens short sessions, delegates to services |
 | Domain services | `services/` | The **only** place business queries live (CRUD, scan, digest, export) | Yes — via SQLAlchemy sessions |
+| Redis layer | `services/redis_backend.py` + `retry_queue.py` + `cache.py` | One injected `RedisLike` interface (Upstash prod / in-memory tests); durable send-retry queue with backoff, breaker, dead-letter (Upstash); namespaced TTL cache — **in-memory by default** (`MemoryCache`, thread-safe TTL dict), Redis-backed only for a future multi-instance slice | Queue talks to Upstash; the cache stays in-process |
 | Pure logic | `logic/` | Attendance math, gap detection, scheduling, parsers, CSV — no imports of DB/models | **No** — pure functions only |
 | Agents | `agents/` | Phrase explanations/answers over computed facts | **No** — receives strings, returns strings |
 | Models | `models/` | SQLAlchemy tables (portable column types) | — (definition only) |
@@ -291,3 +313,16 @@ erDiagram
    message is plain text, so Telegram can never reject or mangle a reply.
    New HTML messages must follow the same escape-everything rule
    (`bot/formatting.py` + the shared `_aligned_table` in `messages.py`).
+8. **Every trigger send is retry-durable and dedupe-once** — the trigger
+   loops send only through `send_guarded`; `mark_*_sent` completions run
+   only on confirmed delivery (fresh or re-sent), never on enqueue, so a
+   retried nudge can't double-fire. Permanent errors (`Forbidden`,
+   `BadRequest`) are dropped, not queued.
+9. **The cache is in-memory, the queue is durable** — the TTL cache runs on
+   a thread-safe in-process dict (`MemoryCache`) by default: one Render
+   instance ⇒ in-process cache is correct and costs nothing
+   (`multi-user-plan §5`); a bare `Cache()` caches, never no-ops. Only the
+   send-retry queue talks to Upstash (durability across sleep). Upstash
+   down or unconfigured → enqueue degrades to today's fire-and-forget
+   behavior, logged once, never blocking a send. Tests always run against
+   in-memory fakes — the suite never touches the network.

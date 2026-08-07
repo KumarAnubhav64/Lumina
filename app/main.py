@@ -90,8 +90,40 @@ def health():
 @app.get("/healthz")
 def healthz():
     """Keep-alive endpoint — UptimeRobot pings this every 5 min on the free tier,
-    which keeps the free Render instance (and its 5-min trigger loop) awake."""
-    return {"status": "ok"}
+    which keeps the free Render instance (and its 5-min trigger loop) awake.
+
+    Also tells the truth about the fail-safe (redis-retry-plan §7.3):
+    queue depth, cache backend, and when the drainer/trigger loop last ran.
+    """
+    from services.cache import get_cache
+    from services.redis_backend import get_redis
+    from services.retry_queue import RETRY_QUEUE_KEY, last_drain_unix
+
+    cache_backend = get_cache().name  # "memory" by default (single instance)
+    queue_backend = "memory"
+    queue_depth = -1
+    try:
+        redis = get_redis()
+        queue_backend = redis.name  # upstash | memory
+        queue_depth = redis.zcard(RETRY_QUEUE_KEY)
+    except Exception as exc:
+        print(f"WARNING: healthz redis check failed: {exc}", flush=True)
+
+    last_trigger = 0.0
+    try:
+        from bot.main import last_trigger_tick
+
+        last_trigger = last_trigger_tick
+    except Exception:
+        pass
+    return {
+        "status": "ok",
+        "queue_depth": queue_depth,
+        "queue_backend": queue_backend,
+        "cache_backend": cache_backend,
+        "last_drain_unix": last_drain_unix,
+        "last_trigger_unix": last_trigger,
+    }
 
 
 @app.post(settings.WEBHOOK_PATH)
@@ -113,6 +145,16 @@ async def telegram_webhook(request: Request):
         await _bot_app.process_update(update)
     except Exception as exc:
         print(f"ERROR processing update: {exc}", flush=True)
+
+    # Redundant drainer (§7.1.6): webhook pushes are what keep the instance
+    # awake, so they're a natural liveness source for the retry drainer too.
+    # A 3-line free backup if the 20-s job queue ever stalls.
+    try:
+        from bot.main import drain_retry_queue
+
+        await drain_retry_queue(_bot_app)
+    except Exception as exc:
+        print(f"WARNING: webhook retry drain failed: {exc}", flush=True)
     return {"ok": True}
 
 

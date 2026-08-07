@@ -37,3 +37,18 @@ services:
         sync: false # e.g. https://lumina.onrender.com/webhook
       - key: WEBHOOK_SECRET
         sync: false # any long random string (keeps the webhook safe)
+      # Slice O: durable send-retry queue + cache on Upstash serverless Redis
+      # ($0 free tier). Set the URL + token from the Upstash console here;
+      # unset → in-memory fallback (graceful degradation, fire-and-forget).
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: RETRY_BASE_DELAY
+        value: "30" # seconds, first retry
+      - key: RETRY_MAX_DELAY
+        value: "900" # 15-min cap
+      - key: RETRY_MAX_ATTEMPTS
+        value: "4"
+      - key: RETRY_POLL_SECONDS
+        value: "20"

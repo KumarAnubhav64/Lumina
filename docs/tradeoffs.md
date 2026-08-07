@@ -107,7 +107,7 @@ personal assistant, wrong for a support bot.
 
 ### 2.5 SQLite in tests, Postgres in prod
 **Trade-off.** Models use portable column types (no Postgres-only types), so
-the 669 tests run against in-memory SQLite — fast and dependency-free. The
+the 705 tests run against in-memory SQLite — fast and dependency-free. The
 gap: SQLite doesn't enforce everything Postgres does, and connection
 semantics differ, so the migration + a scratch-DB `upgrade head` check is
 the guardrail (see the deploy flow).
@@ -304,6 +304,36 @@ misalign the grid; over-long subjects truncate with `…`. Cost: two
 special-cased messages — any future HTML message must follow the same
 escape-everything rule.
 
+### 6.7 Durable send-retry queue on Upstash instead of in-process retry
+**Trade-off.** Render free sleeps after ~15 idle minutes — retry state held
+in Python memory dies with the process. The trigger-loop sends go through
+`bot/send.py::send_guarded`, which enqueues failed sends as JSON envelopes
+in an Upstash serverless Redis sorted set (scored by next-due time) and a
+drainer re-sends them with exponential backoff. Cost: an external service
+to configure (two env vars, free tier 256 MB / 500K commands/mo — single-user
+traffic is <1% of that) and the envelope/completion machinery. Benefit: the
+product's core promise — the right nudge at the right minute — survives a
+429, a network blip, or a cold start.
+
+Deliberate bounds (why it stays cheap and safe):
+- **One attempt schedule**: 30 s → 60 s → 2 m → 4 m, capped at 15 m; a 429's
+  `RetryAfter` wins; 4 attempts then dead-letter + log. A message that
+  fails 4× over ~7 min won't succeed at minute 30 either.
+- **Permanent errors never queue** — `Forbidden`/`BadRequest` are dropped
+  immediately; retrying them is spam forever.
+- **Exactly-once *visible* semantics** — the `mark_*_sent` dedupe runs only
+  on confirmed delivery (fresh or re-sent), never on enqueue, so retries
+  can't double-nudge. At-least-once under the hood (a lost response could
+  in theory double-deliver) is accepted — a rare duplicate beats a lost
+  nudge.
+- **Fail-safety is layered**: poison-pill guard, boot-time sweep, global
+  circuit breaker (5 consecutive failures → 5-min pause), 500-envelope cap,
+  7-day dead-letter TTL, and a webhook-push drain backup.
+- **Graceful degradation** — unset env vars or an Upstash outage drop back
+  to today's fire-and-forget behavior, logged once, never blocking a send.
+- **Tests never touch the network** — everything runs against `MemoryRedis`
+  (a dict-backed fake), so the 705-test suite stays hermetic.
+
 ---
 
 ## 7. Deployment & ops (Render free)
@@ -358,7 +388,7 @@ thin wrapper over a tested service.
 
 ## 9. Testing
 
-### 9.1 669 tests, pure logic tested directly
+### 9.1 705 tests, pure logic tested directly
 **Trade-off / optimization.** Pure functions get exhaustive edge-case tests
 (scheduling, gap math, parsers); services get SQLite-backed integration
 tests; the LLM is never called in tests (injectable fakes for both the Groq
@@ -378,7 +408,7 @@ idempotency catches schema drift before it reaches users.
 
 ### 9.4 CI enforces the numbers the README quotes
 GitHub Actions runs the suite on every push with a `--cov-fail-under=80`
-gate, so "669 tests · 87% coverage" is a claim the repo must re-earn — the
+gate, so "705 tests · 86% coverage" is a claim the repo must re-earn — the
 CI badge is live, the number is enforced, not asserted.
 
 ---

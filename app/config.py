@@ -30,5 +30,14 @@ class Settings:
     WEBHOOK_PATH: str = os.getenv("WEBHOOK_PATH") or "/webhook"
     # Random per-process if unset — set it in Render for stability across restarts.
     WEBHOOK_SECRET: str = os.getenv("WEBHOOK_SECRET") or secrets.token_hex(16)
+    # Slice O: durable send-retry queue + TTL cache on Upstash serverless Redis
+    # (free tier, $0). Unset → in-memory fallback (local dev, tests) — the bot
+    # degrades to today's fire-and-forget behavior, never crashes.
+    UPSTASH_REDIS_REST_URL: str | None = os.getenv("UPSTASH_REDIS_REST_URL")
+    UPSTASH_REDIS_REST_TOKEN: str | None = os.getenv("UPSTASH_REDIS_REST_TOKEN")
+    RETRY_BASE_DELAY: int = int(os.getenv("RETRY_BASE_DELAY", "30"))  # seconds, first retry
+    RETRY_MAX_DELAY: int = int(os.getenv("RETRY_MAX_DELAY", "900"))  # 15-min cap
+    RETRY_MAX_ATTEMPTS: int = int(os.getenv("RETRY_MAX_ATTEMPTS", "4"))
+    RETRY_POLL_SECONDS: int = int(os.getenv("RETRY_POLL_SECONDS", "20"))
 
 settings = Settings()

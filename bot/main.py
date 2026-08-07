@@ -3,12 +3,15 @@
 Run: uv run python -m bot.main
 
 The job queue checks triggers every 5 minutes (attendance prompts for just-
-ended classes, gap nudges, morning risk alert). Nudge discipline lives in
-bot/triggers.py.
+ended classes, gap nudges, morning risk alert) and drains the durable
+retry queue every 20 seconds. Nudge discipline lives in bot/triggers.py.
 """
 
 from __future__ import annotations
 
+import time
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -22,35 +25,59 @@ from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
 from bot import commands as bot_commands
-from bot import gap_plan_flow, handlers, messages
+from bot import handlers, messages
+from bot.send import run_completion, send_guarded
 from bot.triggers import (
     due_attendance_prompts,
     due_gap_plan_asks,
     due_gap_plan_reminders,
     due_risk_alert,
     due_weekly_digest,
-    mark_alert_sent,
-    mark_digest_sent,
-    mark_plan_ask_sent,
-    mark_plan_reminded,
-    mark_prompt_sent,
 )
 from services.digest_service import build_weekly_digest
 from logic.attendance import RiskTier
 from services.attendance_service import risk_report
+from services.redis_backend import get_redis
+from services.retry_queue import drain_due
 
 TRIGGER_INTERVAL_SECONDS = 300
+
+# /healthz truth-telling (docs/redis-retry-plan.md §7.3): when did the
+# 5-min trigger loop and the retry drainer last actually run?
+last_trigger_tick = 0.0
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Log Telegram/API errors so an unattended bot keeps running."""
-    print(f"ERROR in update {update}: {context.error}", flush=True)
+    chat_id = None
+    update_id = None
+    if update is not None:
+        update_id = getattr(update, "update_id", None)
+        chat = getattr(update, "effective_chat", None)
+        chat_id = getattr(chat, "id", None)
+    print(
+        f"ERROR chat={chat_id} update_id={update_id}: {context.error}",
+        flush=True,
+    )
+
+
+async def _markup_from_dict(data: dict | None) -> InlineKeyboardMarkup | None:
+    """Rebuild a keyboard from the JSON-safe dict stored in an envelope."""
+    if not data:
+        return None
+    rows = [
+        [InlineKeyboardButton(**btn) for btn in row]
+        for row in data.get("inline_keyboard", [])
+    ]
+    return InlineKeyboardMarkup(rows) if rows else None
 
 
 async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
+    global last_trigger_tick
     # Local (user-timezone) wall clock — the trigger windows (08:00 risk
     # alert, 19:00 Sunday digest) are defined in the user's time, not UTC.
     now = local_now()
+    last_trigger_tick = time.time()
     with SessionLocal() as db:
         prompts = due_attendance_prompts(db, now)
         asks = due_gap_plan_asks(db, now)
@@ -60,34 +87,54 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
 
         for chat_id in settings.ALLOWED_CHAT_IDS:
             for prompt in prompts:
-                await context.bot.send_message(
-                    chat_id=chat_id,
+                await send_guarded(
+                    context,
+                    chat_id,
                     text=messages.attendance_prompt_text(
                         prompt.subject_name, prompt.start, prompt.end
                     ),
                     reply_markup=messages.attendance_prompt_markup(
                         prompt.subject_code, prompt.day
                     ),
+                    completion={
+                        "type": "attendance_prompt",
+                        "subject_code": prompt.subject_code,
+                        "subject_name": prompt.subject_name,
+                        "start": prompt.start.strftime("%H:%M"),
+                        "end": prompt.end.strftime("%H:%M"),
+                        "day": prompt.day.isoformat(),
+                    },
                 )
-                mark_prompt_sent(db, prompt)
 
             for ask in asks:
                 # Slice M: ask the user for THEIR plan for this gap, then
-                # arm the flow so their next text message is captured.
-                await context.bot.send_message(
-                    chat_id=chat_id,
+                # arm the flow so their next text message is captured. The
+                # completion runs gap_plan_flow.begin + the dedupe mark only
+                # after the ask is actually delivered.
+                await send_guarded(
+                    context,
+                    chat_id,
                     text=messages.gap_plan_ask_text(
                         ask.duration_minutes, ask.end, ask.following_subject, ask.hint
                     ),
                     reply_markup=messages.gap_plan_ask_markup(ask.day, ask.start),
+                    completion={
+                        "type": "gap_plan_ask",
+                        "chat_id": chat_id,
+                        "day": ask.day.isoformat(),
+                        "start": ask.start.strftime("%H:%M"),
+                        "end": ask.end.strftime("%H:%M"),
+                        "duration_minutes": ask.duration_minutes,
+                        "following_subject": ask.following_subject,
+                        "hint": ask.hint,
+                    },
                 )
-                gap_plan_flow.begin(chat_id, ask.day, ask.start, ask.end)
-                mark_plan_ask_sent(db, ask)
 
             for reminder in reminders:
                 # Quote the user's own plan back when their gap is nearly over.
-                await context.bot.send_message(
-                    chat_id=chat_id,
+                await send_guarded(
+                    context,
+                    chat_id,
                     text=messages.gap_plan_remind_text(
                         reminder.plan_text,
                         reminder.remaining_minutes,
@@ -97,8 +144,17 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
                     reply_markup=messages.gap_plan_remind_markup(
                         reminder.day, reminder.start
                     ),
+                    completion={
+                        "type": "gap_plan_reminder",
+                        "chat_id": chat_id,
+                        "day": reminder.day.isoformat(),
+                        "start": reminder.start.strftime("%H:%M"),
+                        "end": reminder.end.strftime("%H:%M"),
+                        "remaining_minutes": reminder.remaining_minutes,
+                        "following_subject": reminder.following_subject,
+                        "plan_text": reminder.plan_text,
+                    },
                 )
-                mark_plan_reminded(db, reminder)
 
             for alert in alerts:
                 at_risk = [
@@ -106,15 +162,46 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
                     for s in risk_report(db)
                     if s.snapshot.tier in (RiskTier.WARNING, RiskTier.CRITICAL)
                 ]
-                await context.bot.send_message(
-                    chat_id=chat_id, text=messages.risk_alert_text(at_risk)
+                await send_guarded(
+                    context,
+                    chat_id,
+                    text=messages.risk_alert_text(at_risk),
+                    completion={"type": "risk_alert", "day": alert.day.isoformat()},
                 )
-                mark_alert_sent(db, alert)
 
             for digest in digests:
                 digest_text = messages.weekly_digest_text(build_weekly_digest(db, digest.day))
-                await context.bot.send_message(chat_id=chat_id, text=digest_text)
-                mark_digest_sent(db, digest)
+                await send_guarded(
+                    context,
+                    chat_id,
+                    text=digest_text,
+                    completion={"type": "weekly_digest", "day": digest.day.isoformat()},
+                )
+
+
+async def drain_retry_queue(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Re-send due retry envelopes (20-s job, boot sweep, webhook backup)."""
+    bot = context.bot
+
+    async def send(
+        chat_id: int,
+        text: str,
+        *,
+        parse_mode: str | None = None,
+        reply_markup: dict | None = None,
+    ) -> None:
+        markup = await _markup_from_dict(reply_markup)
+        await bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode=parse_mode,
+            reply_markup=markup,
+        )
+
+    try:
+        await drain_due(get_redis(), send=send, complete=run_completion)
+    except Exception as exc:
+        print(f"WARNING: retry drain failed: {exc}", flush=True)
 
 
 def build_app() -> Application:
@@ -168,6 +255,9 @@ def build_app() -> Application:
         application.job_queue.run_repeating(
             check_triggers, interval=TRIGGER_INTERVAL_SECONDS, first=10
         )
+        application.job_queue.run_repeating(
+            drain_retry_queue, interval=settings.RETRY_POLL_SECONDS, first=5
+        )
     else:
         print("WARNING: ALLOWED_CHAT_IDS is not set — proactive triggers are disabled.")
     return application
@@ -187,6 +277,13 @@ async def start_webhook(application: Application) -> None:
         url=settings.PUBLIC_WEBHOOK_URL,
         secret_token=settings.WEBHOOK_SECRET,
     )
+    # Boot-time recovery (§7.1): sweep the retry queue immediately so a
+    # nudge queued while the instance slept fires within seconds of waking,
+    # not on the next 20-s tick.
+    try:
+        await drain_retry_queue(application)
+    except Exception as exc:
+        print(f"WARNING: boot retry sweep failed: {exc}", flush=True)
 
 
 async def stop_webhook(application: Application) -> None:

@@ -1,9 +1,24 @@
 # Lumina — Durable Send-Retry Queue + Redis Cache (Slice O)
 
-> **Status: PLANNED — nothing below is implemented yet.**
-> Branch: `multi-user` (the working branch — same as every recent slice).
+> **Status: IMPLEMENTED (queue + cache layer built, wired, tested — 705+
+> tests green).** Branch: `multi-user` (the working branch — same as every
+> recent slice).
+>
 > Implements the two choices from the 2026-08-06 decision: **durable
-> send-retry queue** on **Upstash** serverless Redis (free tier, $0).
+> send-retry queue** on **Upstash** serverless Redis (free tier, $0), with
+> the **cache in-memory by default** (thread-safe TTL dict — per
+> `multi-user-plan §5`: one Render instance ⇒ in-process cache is correct
+> and costs nothing; Upstash stays reserved for the durable queue).
+>
+> Built 2026-08-07: `services/retry_queue.py` + `services/redis_backend.py`
+> (Upstash/Memory behind one injected `RedisLike` interface) +
+> `services/cache.py` (`MemoryCache` default · optional Redis backend) +
+> `bot/send.py::send_guarded`; the 5 trigger loops in `bot/main.py` now
+> send through the guarded wrapper with completion payloads, the drainer
+> runs on the PTB job queue + at boot + on webhook pushes, `/healthz`
+> reports `queue_depth`/`queue_backend`/`cache_backend`/`last_drain_unix`.
+> Cache *users* (risk report, `/recommend`, plan, folders) are the remaining
+> wiring step — the layer is built and tested, nothing consumes it yet.
 >
 > Companion docs: [`multi-user-plan.md`](multi-user-plan.md) (the `cache.py`
 > seam it designs in §5 is exactly what this slice builds) ·
@@ -205,9 +220,13 @@ cache.delete(namespace, key)
 - Keys: `lumina:cache:<namespace>:<key>` (namespace is already
   per-user/chat where relevant, so it's tenancy-safe by construction).
 - Backends behind one flag:
-  - `UPSTASH_REDIS_REST_URL` set → Upstash backend (via `to_thread`).
-  - unset → `MemoryCache` (thread-safe TTL dict) — local dev, tests,
-    and any future second instance gets the same code path.
+  - **default → `MemoryCache`** (thread-safe in-process TTL dict) —
+    always available, zero network, zero Upstash command budget. One
+    Render instance ⇒ in-process cache is correct and costs nothing
+    (`multi-user-plan §5`); the retry queue owns Upstash for durability.
+  - optional → `Cache(backend=get_redis())` (Upstash) for the future
+    multi-instance slice when shared state becomes necessary — same
+    interface, JSON-encoded on the wire, no API change.
 - First users (from the §5 TTL table):
 
   | Data | TTL | Call site |
@@ -316,9 +335,9 @@ $0, all small, ordered by value/effort.
    enqueue). Bounds Upstash usage and keeps the console view readable.
 5. **Budget math (the free tier is huge for this)** — Upstash free:
    **256 MB storage · 10 GB/mo bandwidth · 500K commands/mo**. Single-user
-   estimate: ~10–40 Redis ops/day (2–4 per send, a few per cache hit) ≈
-   **1–2K commands/mo**. Even a bad day is <1% of the free budget.
-   Cache keys carry short TTLs so storage stays in the KBs.
+   estimate: ~10–40 Redis ops/day (2–4 per send) ≈ **1–2K commands/mo**.
+   Even a bad day is <1% of the free budget. The cache is in-memory by
+   default, so it costs zero commands; only the queue touches Upstash.
 6. **Optional redundant trigger** — the 20-s repeating job is the primary
    drainer; calling the same `drain()` from the top of `telegram_webhook`
    is a 3-line free backup if the job queue ever stalls (webhook pushes

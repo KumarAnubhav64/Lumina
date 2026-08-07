@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/KumarAnubhav64/Lumina/actions"><img src="https://img.shields.io/github/actions/workflow/status/KumarAnubhav64/Lumina/tests.yml?label=CI&logo=github" alt="CI"></a>
-  <img src="https://img.shields.io/badge/coverage-87%25-2ea44f" alt="87% test coverage">
+  <img src="https://img.shields.io/badge/coverage-86%25-2ea44f" alt="86% test coverage">
   <img src="https://img.shields.io/badge/cost-%240%2Fmo-brightgreen" alt="runs on free tiers">
 </p>
 
@@ -41,6 +41,7 @@ scrolling for the practical, current guide.
 | **Slice K** — **Brain** (ADHD idea inbox): command-gated capture, one-tap edit/done/delete, Obsidian-style folders + `#tags`, `/docs` markdown export, **`/vault` Obsidian ZIP**, `/inspire` brainstorm, **`/recommend` agentic command picker** | ✅ |
 | **Slice L** — consolidate the command surface to **11 umbrella commands** (`/today`, `/goal`, `/timetable`, `/academic`, `/idea`…); old names become hidden aliases, `/recommend` surfaces the right one | ✅ |
 | **Slice M** — the **one rule**: per-gap self-stated plans (`gap_plans`) — the bot asks what *you* will do in each free gap, then reminds you with your own words when ~15 min remain | ✅ |
+| **Slice O** — **fail-safe messaging**: durable send-retry queue on Upstash serverless Redis (free tier) + the §5 TTL cache seam — no nudge is silently lost to a 429/network blip/cold start | ✅ |
 | **Deployment** — Render free blueprint, bot webhook mode, keep-alive guide | ✅ (guide below) |
 
 The deterministic core is **complete and demoable** — no LLM required for anything above.
@@ -75,7 +76,7 @@ services/     The only layer that touches the DB: maps ORM rows → logic types
 models/       SQLAlchemy models (Subject, TimetableSlot, AttendanceLog)
 scripts/      seed_demo.py (demo data) and demo.py (CLI report)
 alembic/      Schema migrations
-tests/        pytest suite (669 tests · 87% coverage · CI on every push)
+tests/        pytest suite (705 tests · 86% coverage · CI on every push)
 docs/         engineering trade-offs (tradeoffs.md) + architecture & diagrams (architecture.md)
 ```
 
@@ -96,6 +97,8 @@ Required environment variables (`.env`):
 | `GROQ_API_KEY` | Groq API key from console.groq.com (needed for Slice E) |
 | `ALLOWED_CHAT_IDS` | Comma-separated Telegram user ids allowed to use the bot (e.g. `123456789`) |
 | `TIMEZONE` | IANA zone for triggers/status/plans — **defaults to `Asia/Kolkata`** (Render containers run in UTC; without this, the 08:00 risk alert, gap nudges, and Sunday digest fire at the wrong hour) |
+| `UPSTASH_REDIS_REST_URL` · `UPSTASH_REDIS_REST_TOKEN` | Upstash serverless Redis REST credentials (from the Upstash console → database → REST API) — **optional**; unset → in-memory fallback (no durability, but the bot works) |
+| `RETRY_BASE_DELAY` · `RETRY_MAX_DELAY` · `RETRY_MAX_ATTEMPTS` · `RETRY_POLL_SECONDS` | Retry backoff tuning — defaults 30 s / 900 s (15 min) / 4 attempts / 20 s poll |
 
 ## Run the demo
 
@@ -389,6 +392,46 @@ Networks  40  20  50.0%  🔴 CRITICAL  0  40  skip 1 -> 43
 Gaps: 10:00-11:00 (60 min) before DSA | 12:00-14:00 (120 min) before Networks
 ```
 
+### Slice O — no nudge is silently lost (durable send-retry queue)
+
+Every proactive message now goes through **`send_guarded`**
+(`bot/send.py`): on a transient Telegram error (429, network blip, timeout
+during a cold start) the message is enqueued as a JSON envelope in a Redis
+sorted set (Upstash serverless Redis — **survives the free instance
+sleeping**), and a drainer re-sends it with exponential backoff
+(30 s → 60 s → 2 m → 4 m, capped at 15 m; a 429's `RetryAfter` wins).
+
+- **The dedupe contract is unchanged** — the `mark_*_sent` completion runs
+  only on *confirmed* delivery (never on enqueue), so a re-sent nudge never
+  double-fires and never double-logs.
+- **Permanent errors are dropped, not retried** — `Forbidden` (you blocked
+  the bot) and `BadRequest` (malformed) are logged and discarded; retrying
+  them would be spam forever.
+- **Fail-safe details** (docs/redis-retry-plan.md §7): poison-pill guard
+  (one corrupt envelope can't stall the drainer), boot-time sweep (queued
+  nudges fire within seconds of the instance waking), a global circuit
+  breaker (5 consecutive failures → 5-min pause), a 500-envelope queue cap,
+  and a 7-day dead-letter TTL.
+- **The drainer runs three ways**: the 20-s job queue, right after webhook
+  registration (boot recovery), and as a free backup on every webhook push.
+- **`/healthz` tells the truth**: `queue_depth`, `queue_backend`
+  (`upstash`/`memory`), `cache_backend` (`memory` by default),
+  `last_drain_unix`, `last_trigger_unix`.
+- **Cache is in-memory by default** (`services/cache.py`) — a real,
+  thread-safe TTL dict (`MemoryCache`), always available, zero network,
+  zero Upstash command budget. Per `multi-user-plan §5`: one Render
+  instance ⇒ an in-process cache is correct and costs nothing — Upstash is
+  reserved for the durable retry queue. A Redis-backed variant
+  (`Cache(backend=get_redis())`) exists behind the same interface for the
+  future multi-instance slice. A bare `Cache()` actually caches — it's
+  never a silent no-op. Wiring the first cache users (risk report,
+  `/recommend`) is the next step.
+
+Tests run entirely against in-memory fakes — the suite never touches the
+network. The cache always works in-process; without the Upstash env vars
+the retry queue degrades to today's fire-and-forget behavior — no crash,
+no block.
+
 ### Message formatting — the chat reads clean (ADHD-first)
 
 Everything Lumina sends is **plain, scannable text** — never raw markdown
@@ -451,9 +494,16 @@ total running cost is **$0**.
 3. **Set the env vars in the dashboard** (marked `sync: false` in the
    blueprint): `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `GROQ_API_KEY`,
    `ALLOWED_CHAT_IDS`, `PUBLIC_WEBHOOK_URL`
-   (`https://lumina.onrender.com/webhook`), and a random `WEBHOOK_SECRET`
-   (generate one with `python -c "import secrets; print(secrets.token_hex(16))"`).
-4. **Deploy**, then open `https://lumina.onrender.com/healthz` → `{"status": "ok"}`.
+   (`https://lumina.onrender.com/webhook`), a random `WEBHOOK_SECRET`
+   (generate one with `python -c "import secrets; print(secrets.token_hex(16))"`),
+   and (Slice O) `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`
+   from your Upstash database's REST API tab — the durable retry queue and
+   cache run on them ($0 free tier). Unset, the bot degrades gracefully to
+   in-memory fire-and-forget.
+4. **Deploy**, then open `https://lumina.onrender.com/healthz` →
+   `{"status": "ok", "queue_depth": 0, "queue_backend": "upstash",
+   "cache_backend": "memory"}` — the fields tell you the retry queue is
+   armed on Upstash and the cache is the always-available in-memory one.
 5. **Keep it awake**: add a free **UptimeRobot** HTTP monitor (5-min
    interval) on the `/healthz` URL — inbound pings stop the free instance
    from sleeping, so the 5-minute trigger loop keeps running.

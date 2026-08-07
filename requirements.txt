@@ -48,6 +48,7 @@ httpx==0.25.2
     #   groq
     #   langsmith
     #   python-telegram-bot
+    #   upstash-redis
 idna==3.11
     # via
     #   anyio
@@ -144,6 +145,8 @@ tzdata==2026.3
     #   tzlocal
 tzlocal==5.4.4
     # via apscheduler
+upstash-redis==1.7.0
+    # via lumina
 urllib3==2.6.3
     # via requests
 uuid-utils==0.17.0

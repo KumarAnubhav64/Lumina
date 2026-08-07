@@ -17,6 +17,7 @@ dependencies = [
     "requests>=2.32.5",
     "sqlalchemy[asyncio]>=2.0.46",
     "tzdata>=2026.3",
+    "upstash-redis>=1.7.0",
     "uvicorn>=0.40.0",
 ]
 
