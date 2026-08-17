@@ -4,7 +4,9 @@
 # One web service runs BOTH the FastAPI API and the Telegram bot in webhook
 # mode (see README "Deploy"). Telegram pushes updates here (inbound traffic),
 # and an UptimeRobot 5-min HTTP monitor on /healthz keeps the free instance
-# awake so the 5-minute trigger loop keeps running.
+# awake so the 15-minute trigger loop keeps running. The trigger loop skips
+# its DB checks overnight (bot/main.py night gate) so the Neon Postgres
+# compute can scale to zero between ticks.
 #
 # To deploy: push this repo to GitHub, then in Render → New → Blueprint →
 # connect the repo. The `sync: false` env vars must be set in the dashboard.

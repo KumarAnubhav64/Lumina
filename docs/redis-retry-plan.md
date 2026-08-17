@@ -38,7 +38,7 @@ async def error_handler(update, context):
 
 There is **no retry anywhere**. A nudge that fails — a 429, a network
 blip, Telegram's API timing out during the free instance's cold start —
-is silently lost. The 5-min trigger loop may re-fire it later, but by
+is silently lost. The 15-min trigger loop may re-fire it later, but by
 then the class is over / the gap is gone, so the product's *core value*
 (the right nudge at the right minute) is exactly what gets dropped.
 

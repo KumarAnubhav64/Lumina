@@ -33,9 +33,14 @@ from services.timetable_service import entries_for_date, slots_for_entries, week
 PROACTIVE_DAILY_BUDGET = 2
 NO_NUDGE_AFTER = dtime(21, 0)
 RISK_ALERT_WINDOW = (dtime(8, 0), dtime(9, 0))
-WEEKLY_DIGEST_WINDOW = (dtime(19, 0), dtime(19, 5))  # Sunday evening
+# Sunday evening. Wider than the 15-min trigger interval so a tick is
+# guaranteed to land inside the window (5 min would be missable).
+WEEKLY_DIGEST_WINDOW = (dtime(19, 0), dtime(19, 20))
 GAP_MIN_MINUTES = 30
-PROMPT_WINDOW_MINUTES = 10
+# Attendance-prompt window, minutes after a class ends. Must be ≥ the trigger
+# loop interval (bot/main.py TRIGGER_INTERVAL_SECONDS = 15 min) so a tick is
+# guaranteed to land inside the window and no prompt is ever missed.
+PROMPT_WINDOW_MINUTES = 25
 GAP_PLAN_REMIND_REMAINING_MINUTES = 15  # quote the plan back with ~15 min left
 
 EVENT_ATTENDANCE_PROMPT = "attendance_prompt"

@@ -37,11 +37,11 @@ Render's free tier.
 **Optimization.** Telegram webhook = *inbound* traffic. Render's free
 instance sleeps after ~15 min with no inbound traffic; every pushed update
 wakes it. Polling is *outbound* and would let the instance sleep, killing the
-5-minute trigger loop. The trade-off: webhook + polling both claim the same
+15-minute trigger loop. The trade-off: webhook + polling both claim the same
 bot token, so switching back to local polling requires
 `delete_webhook()` (documented in the README) — the two modes fight.
 
-### 1.3 The 5-minute trigger loop instead of a cron
+### 1.3 The 15-minute trigger loop instead of a cron
 **Trade-off.** Free Render has no cron service, so proactive behaviour is a
 `job_queue.run_repeating(..., interval=300)` loop with **time windows**
 (risk alert 08:00–09:00, weekly digest 19:00–19:05) and **one-shot

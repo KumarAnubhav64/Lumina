@@ -55,7 +55,7 @@ Python 3.11 · [uv](https://docs.astral.sh/uv/) · FastAPI · SQLAlchemy 2 + Ale
 ```mermaid
 flowchart LR
     TG["Telegram user"] <-->|"commands · photos · inline taps"| WEB["Lumina web service<br/>(FastAPI + PTB bot · Render free)"]
-    WEB -->|"5-min trigger loop"| TR["Triggers<br/>attendance · gaps · risk · weekly digest"]
+    WEB -->|"15-min trigger loop"| TR["Triggers<br/>attendance · gaps · risk · weekly digest"]
     WEB -->|"/scan · calendar scan"| VIS["Vision pipeline<br/>downscale → qwen → confirm"]
     WEB -->|"/why · /ask"| LLM["Groq LLM<br/>phrases — never computes or writes"]
     WEB --> SVC["Services layer<br/>(the only DB-touching layer)"]
@@ -506,7 +506,7 @@ total running cost is **$0**.
    armed on Upstash and the cache is the always-available in-memory one.
 5. **Keep it awake**: add a free **UptimeRobot** HTTP monitor (5-min
    interval) on the `/healthz` URL — inbound pings stop the free instance
-   from sleeping, so the 5-minute trigger loop keeps running.
+   from sleeping, so the 15-minute trigger loop keeps running.
 6. **Stop the local polling bot** once Render is live (polling and webhook
    both claim the same token — the two would fight for updates).
 

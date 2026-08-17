@@ -90,7 +90,7 @@ def health():
 @app.get("/healthz")
 def healthz():
     """Keep-alive endpoint — UptimeRobot pings this every 5 min on the free tier,
-    which keeps the free Render instance (and its 5-min trigger loop) awake.
+    which keeps the free Render instance (and its 15-min trigger loop) awake.
 
     Also tells the truth about the fail-safe (redis-retry-plan §7.3):
     queue depth, cache backend, and when the drainer/trigger loop last ran.

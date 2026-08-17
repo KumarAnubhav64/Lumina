@@ -12,7 +12,7 @@ is Mermaid and renders on GitHub. For the *why* behind each shape, see
 One free Render web service runs **both** the FastAPI API and the Telegram
 bot in webhook mode. Telegram pushes updates in (inbound traffic also keeps
 the free instance awake); UptimeRobot pings `/healthz` every 5 minutes so
-the 5-minute trigger loop keeps running while idle.
+the 15-minute trigger loop keeps running while idle.
 
 **Time.** The container runs in **UTC** no matter which region you pick, so
 every user-facing clock (trigger windows, `/today`, plans, digest, exam

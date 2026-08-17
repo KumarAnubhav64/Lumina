@@ -2,14 +2,21 @@
 
 Run: uv run python -m bot.main
 
-The job queue checks triggers every 5 minutes (attendance prompts for just-
-ended classes, gap nudges, morning risk alert) and drains the durable
+The job queue checks triggers every 15 minutes (attendance prompts for
+just-ended classes, gap nudges, morning risk alert) and drains the durable
 retry queue every 20 seconds. Nudge discipline lives in bot/triggers.py.
+
+The 15-minute cadence is a Neon scale-to-zero tradeoff: the Postgres
+compute suspends after 5 minutes of inactivity, so a tighter loop would
+keep it awake 24/7 (see TRIGGER_INTERVAL_SECONDS and the night gate
+below). The trigger windows in bot/triggers.py are sized so a tick always
+lands inside them.
 """
 
 from __future__ import annotations
 
 import time
+from datetime import time as dtime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -40,10 +47,21 @@ from services.attendance_service import risk_report
 from services.redis_backend import get_redis
 from services.retry_queue import drain_due
 
-TRIGGER_INTERVAL_SECONDS = 300
+# 15 min between trigger checks — long enough that the Neon compute gets ≥ 5
+# min of inactivity (its scale-to-zero timeout) between ticks and suspends,
+# short enough that nudges stay reasonably timely. The trigger windows in
+# bot/triggers.py are all wider than this interval so no tick is ever missed.
+TRIGGER_INTERVAL_SECONDS = 900
+
+# Night gate: between these local times no trigger can possibly be due — no
+# class ends then, the risk-alert (08:00-09:00) and digest (19:00-19:20)
+# windows are closed, and the 21:00 nudge cutoff has passed. Skip the DB so
+# the Neon compute stays suspended instead of being woken every tick.
+TRIGGER_DB_SKIP_START = dtime(0, 30)
+TRIGGER_DB_SKIP_END = dtime(5, 30)
 
 # /healthz truth-telling (docs/redis-retry-plan.md §7.3): when did the
-# 5-min trigger loop and the retry drainer last actually run?
+# 15-min trigger loop and the retry drainer last actually run?
 last_trigger_tick = 0.0
 
 
@@ -78,6 +96,11 @@ async def check_triggers(context: ContextTypes.DEFAULT_TYPE) -> None:
     # alert, 19:00 Sunday digest) are defined in the user's time, not UTC.
     now = local_now()
     last_trigger_tick = time.time()
+    # Night gate (Neon scale-to-zero): no trigger can be due, so don't open
+    # a DB session at all. last_trigger_tick is set above so /healthz still
+    # reports the loop is alive.
+    if TRIGGER_DB_SKIP_START <= now.time() <= TRIGGER_DB_SKIP_END:
+        return
     with SessionLocal() as db:
         prompts = due_attendance_prompts(db, now)
         asks = due_gap_plan_asks(db, now)

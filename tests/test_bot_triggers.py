@@ -249,7 +249,14 @@ class TestWeeklyDigest:
 
     def test_no_fire_outside_window(self, db):
         assert triggers.due_weekly_digest(db, datetime(2026, 8, 9, 18, 0)) == []
-        assert triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 10)) == []
+        assert triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 30)) == []
+
+    def test_fires_anywhere_in_widened_window(self, db):
+        # Window is 19:00-19:20 (wider than the 15-min trigger interval so a
+        # tick is guaranteed to land inside it — a 5-min window would be
+        # missable).
+        assert len(triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 10))) == 1
+        assert len(triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 19))) == 1
 
     def test_once_per_sunday(self, db):
         digests = triggers.due_weekly_digest(db, datetime(2026, 8, 9, 19, 2))
