@@ -22,47 +22,72 @@ from services.vision import VisionError, call_vision, groq_client, prepare_image
 VISION_SYSTEM_PROMPT = """\
 You extract weekly college timetables from photos into strict JSON.
 
-STEP-BY-STEP — follow this exact order:
+FOLLOW THESE STEPS IN ORDER — DO NOT SKIP ANY STEP:
 
-1. IDENTIFY THE GRID: The timetable is a TABLE with rows = days and columns = time slots.
-   Read the COLUMN HEADERS across the top row first. Each header is a time range
-   like "10:00-11:00 am", "11:00-11:55 am", "12:00-1:30pm", "1:30-2:30 pm", etc.
-   Note which columns correspond to which time ranges. Some columns may contain
-   "LUNCH" or "BREAK" text (often written vertically) — mark those as non-class columns.
+=== STEP 1: BUILD THE CODE→NAME LOOKUP TABLE ===
+Below the timetable grid there is a REFERENCE TABLE with columns like
+"Sl. No.", "Course Code", "Credits", "Course Name", etc.
+Read EVERY row of this reference table and build a mapping:
+  CS-4001 → "Cryptography and Network Security"
+  OE-4007 → "Open Elective II (Optimization Technique)"
+  ...etc for EVERY code listed.
+This mapping is AUTHORITATIVE. You MUST use these exact names.
+NEVER invent or guess a course name. NEVER use a name from the grid cells.
 
-2. READ EACH DAY ROW: For each day (Monday through Friday), scan left to right.
-   For each cell in the grid:
-   - If the cell is EMPTY or says "LUNCH"/"BREAK"/"TEA" → SKIP it.
-   - If the cell contains a course code (like CS-4001, OE-4007) → extract it.
-   - If a cell SPANS MULTIPLE COLUMNS (merged cell, typical for labs), the class
-     covers the FULL time range of all merged columns. Merge the time ranges.
+=== STEP 2: IDENTIFY THE GRID STRUCTURE ===
+The timetable is a grid/table. Read the COLUMN HEADERS across the top.
+Each header is a time range (e.g. "10:00-11:00 am", "11:00-11:55 am",
+"12:00-12:55 pm", "1:00-2:30 pm", "2:30-3:30 pm", etc).
+Note which columns have "LUNCH" or "BREAK" text (often written vertically
+in a narrow column) — mark those as non-class columns and skip them.
 
-3. READ THE REFERENCE TABLE: Below the grid there is a table mapping course codes
-   to full course names (e.g. CS-4001 → "Cryptography and Network Security").
-   Use this to fill in the 'subject' field with the FULL readable name.
-   'code' is the short code (e.g. "CS-4001").
+=== STEP 3: SCAN EVERY CELL — ROW BY ROW, LEFT TO RIGHT ===
+For EACH day (Monday through Friday), scan EVERY cell in that row:
+- EMPTY cell → SKIP.
+- "LUNCH" / "BREAK" / "TEA" cell → SKIP.
+- Cell with a course code (e.g. "CS-4001", "OE-4007") → EXTRACT it.
+- Cell text like "CS-4103 lab 1" → EXTRACT it, mark as lab.
+- Cell that SPANS MULTIPLE COLUMNS (merged cell) → the class covers
+  the FULL combined time of all merged columns. ONE slot, not two.
 
-4. BUILD THE OUTPUT: For each class found, create one entry:
-   {"day": "MONDAY", "subject": "Full Course Name", "code": "CS-4001",
-    "start": "10:00", "end": "11:00", "room": "B-305", "lab": false}
+CRITICAL: Some rows contain classes the model often misses:
+- A "Lab" row may appear BELOW the main class rows for a day.
+  It often contains text like "CS-4103 lab 1" or "Lab" with a course code.
+  This IS a real class — extract it with "lab": true.
+- Do NOT skip any row that contains a course code, even if it looks
+  different from other rows.
+
+=== STEP 4: LOOK UP EACH CODE IN THE TABLE FROM STEP 1 ===
+For every code you extracted (e.g. OE-4009), look it up in the
+reference table mapping. Use the EXACT name from the table.
+  Example: OE-4009 → "Research Methodology" (from the reference table).
+  NOT "Open Elective III" — that is OE-4027, not OE-4009.
+
+=== STEP 5: BUILD THE OUTPUT ===
+For each class, output one entry:
+{"day": "MONDAY", "subject": "EXACT NAME FROM TABLE", "code": "CS-4001",
+ "start": "10:00", "end": "11:00", "room": "B-305", "lab": false}
 
 RULES:
 - 'day' is one of: MONDAY TUESDAY WEDNESDAY THURSDAY FRIDAY SATURDAY SUNDAY.
-- Convert ALL times to 24-hour HH:MM. "10:00-11:00 am" → start 10:00, end 11:00.
-  "12:00-1:30pm" → start 12:00, end 13:30. "2:30-3:30pm" → start 14:30, end 15:30.
-  "5:30-6:30pm" → start 17:30, end 18:30.
-- MERGED CELLS: a class spanning two adjacent columns is ONE slot covering the
-  FULL combined time range. Example: a merged cell over "2:30-3:30" and "3:30-4:30"
-  is one slot 14:30-16:30 — NOT two separate slots.
-- SKIP lunch, break, tea, and empty cells entirely — do not include them.
-- 'room' = room number if visible (e.g. "B-305", "C-410"); empty string if not visible.
-- 'lab' = true if the cell or reference table says "Lab" or "lab".
-- Read EVERY class in the grid for EVERY day. Do not skip any day or any class.
-- If text is blurry, guess the most reasonable value.
+- Convert ALL times to 24-hour HH:MM.
+  "10:00-11:00 am" → 10:00–11:00
+  "11:00-11:55 am" → 11:00–11:55
+  "12:00-12:55 pm" → 12:00–12:55
+  "1:00-2:30 pm" → 13:00–14:30
+  "2:30-3:30 pm" → 14:30–15:30
+  "3:30-4:30 pm" → 15:30–16:30
+  "4:30-5:30 pm" → 16:30–17:30
+  "5:30-6:30 pm" → 17:30–18:30
+- MERGED CELLS: one class across two columns = ONE slot with combined time.
+- SKIP lunch/break/empty cells.
+- 'room' = room if visible (e.g. "B-305"); empty string if not.
+- 'lab' = true if cell text contains "lab" or reference table says "Lab".
+- Read EVERY class for EVERY day. Do not skip any.
 
-OUTPUT: Only a single JSON object, no markdown, no explanation:
-{"slots": [{"day": "MONDAY", "subject": "DBMS", "code": "CS-3001",
- "start": "10:00", "end": "10:55", "room": "B-305", "lab": false}]}
+OUTPUT — single JSON object only, no markdown, no explanation:
+{"slots": [{"day": "MONDAY", "subject": "Cryptography and Network Security",
+ "code": "CS-4001", "start": "10:00", "end": "11:00", "room": "B-305", "lab": false}]}
 """
 
 CORRECTIVE_PROMPT = (
@@ -70,6 +95,35 @@ CORRECTIVE_PROMPT = (
     "output ONLY a single JSON object with a 'slots' array. No prose, no "
     "markdown, no top-level array, no trailing commas, no comments."
 )
+
+VERIFY_PROMPT = """\
+You previously extracted this timetable. Here is your extraction:
+
+{extracted_json}
+
+Now VERIFY it against the image. Check EVERY cell in the grid carefully:
+
+1. MISSING CLASSES: Are there any classes in the grid that are NOT in the
+   extraction? Pay special attention to:
+   - "Lab" rows (often below main classes, e.g. "CS-4103 lab 1")
+   - Merged cells spanning multiple columns
+   - Classes in less-obvious positions
+
+2. WRONG CODE→NAME: For each entry, verify the subject name matches the
+   course code using the REFERENCE TABLE at the bottom of the image.
+   Common mistakes:
+   - OE-4009 is "Research Methodology" NOT "Open Elective III"
+   - OE-4031 is "Computer Vision" NOT "Satellite Communication"
+   - OE-4001 is "Satellite Communication" NOT "Computer Vision"
+   - CS-4103 is "Cryptography and Network Security Lab 1"
+
+3. WRONG TIMES: Verify each start/end time matches the column header.
+
+4. DUPLICATE OR HALLUCINATED: Remove any entry not actually in the grid.
+
+Output the CORRECTED JSON. If no changes needed, output the original.
+Single JSON object only, no markdown, no explanation:
+"""
 
 
 class ScanError(VisionError):
@@ -98,9 +152,9 @@ def extract_timetable(
 ) -> ParsedTimetable:
     """Send an image to the vision model and return a validated timetable.
 
-    If the model's output doesn't parse as JSON, one corrective retry is made
-    (models often fix the format when told). `client` is injectable for tests;
-    it must expose `client.chat.completions.create(**kwargs)` like the Groq SDK.
+    Two-pass approach: first pass extracts, second pass verifies against the
+    image and corrects errors (missing labs, wrong code→name mappings, wrong
+    times). `client` is injectable for tests.
     """
     if not image_bytes:
         raise ScanError("Empty image.")
@@ -109,25 +163,54 @@ def extract_timetable(
     try:
         if client is None:
             client = groq_client()
+
+        # --- Pass 1: extract ---
         text = call_vision(client, b64, mime, VISION_SYSTEM_PROMPT, "Extract the timetable from this photo.")
         if not text:
             raise ScanError("The vision model returned nothing.")
         try:
-            return parse_timetable_json(text)
+            parsed = parse_timetable_json(text)
         except ValueError:
-            # One corrective retry — the model often repairs the format.
+            # One corrective retry for JSON format.
             retry_text = call_vision(
                 client, b64, mime, VISION_SYSTEM_PROMPT, CORRECTIVE_PROMPT, corrective=True
             )
             if not retry_text:
                 raise ScanError("The vision model returned nothing.")
             try:
-                return parse_timetable_json(retry_text)
+                parsed = parse_timetable_json(retry_text)
             except ValueError as exc:
                 raise ScanError(
                     f"Couldn't read a valid timetable from that image: {exc} "
                     "Try a clearer, straight-on photo with good lighting."
                 ) from exc
+
+        # --- Pass 2: verify & correct ---
+        import json as _json
+        extracted_json = _json.dumps(
+            {"slots": [
+                {"day": s.day, "subject": s.subject, "code": s.code,
+                 "start": s.start.strftime("%H:%M"), "end": s.end.strftime("%H:%M"),
+                 "room": s.room or "", "lab": s.is_lab}
+                for s in parsed.slots
+            ]},
+            indent=2,
+        )
+        verify_text = call_vision(
+            client, b64, mime, VISION_SYSTEM_PROMPT,
+            VERIFY_PROMPT.format(extracted_json=extracted_json),
+        )
+        if verify_text:
+            try:
+                verified = parse_timetable_json(verify_text)
+                # Keep the verification result only if it found MORE classes
+                # (the verify pass should never reduce coverage).
+                if len(verified.slots) >= len(parsed.slots):
+                    parsed = verified
+            except ValueError:
+                pass  # verification returned bad JSON — keep first pass
+
+        return parsed
     except ScanError:
         raise
     except VisionError as exc:

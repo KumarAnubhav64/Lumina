@@ -165,10 +165,10 @@ class TestExtractTimetable:
 
     def test_retries_once_when_first_response_is_not_json(self, monkeypatch):
         monkeypatch.setattr(settings, "GROQ_API_KEY", "test-key")
-        client = SequencedGroqClient("definitely not json", VALID_JSON)
+        client = SequencedGroqClient("definitely not json", VALID_JSON, VALID_JSON)
         parsed = extract_timetable(b"fake-image", client=client)
         assert parsed.weekly_slot_count() == 2
-        assert len(client.calls) == 2
+        assert len(client.calls) == 3  # extract + corrective retry + verify pass
         # The second call must carry the corrective instruction.
         user_content = client.calls[1]["messages"][1]["content"]
         assert "not valid JSON" in user_content[0]["text"]
