@@ -21,7 +21,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.time import now as local_now
 from app.time import today as local_today
-from bot import calendar_scan_flow, gap_plan_flow, idea_flow, messages, scan_flow
+from bot import calendar_scan_flow, gap_plan_flow, idea_flow, messages, onboarding, scan_flow
 from bot.formatting import clean_agent_text
 from bot.triggers import set_silent_mode, silent_mode
 from logic.attendance import attendance_snapshot
@@ -40,7 +40,12 @@ from services.activity_service import (
     remove_activity as delete_activity,
 )
 from services.assistant_service import add_message, build_world_state, recent_messages
-from services.attendance_service import counts_for_subject, find_subject, risk_report
+from services.attendance_service import (
+    counts_for_subject,
+    find_subject,
+    risk_report,
+    set_target_all,
+)
 from services.calendar_scan_service import CalendarScanError, extract_calendar
 from services.calendar_service import add_event, apply_parsed_events, list_events, remove_event
 from services.coverage_service import list_coverage, set_coverage
@@ -83,10 +88,78 @@ async def _authorized(update: Update) -> bool:
     return False
 
 
+async def _onboarding_present(db, message, *, intro: bool = False) -> None:
+    """Show the wizard's next step on `message`, or wrap up when done."""
+    state = onboarding.read(db)
+    step = onboarding.next_step(db, state)
+    if step is None:
+        onboarding.finish(db, state)
+        await message.reply_text(
+            messages.onboarding_done_text() + "\n\n" + messages.WELCOME_TEXT
+        )
+        return
+    text = messages.onboarding_step_text(step)
+    if intro:
+        text = messages.onboarding_intro_text() + "\n\n" + text
+    await message.reply_text(
+        text, reply_markup=messages.onboarding_step_markup(step)
+    )
+
+
+async def _onboarding_advance(db, query) -> None:
+    """After a wizard action, move to the next pending step (or finish)."""
+    state = onboarding.read(db)
+    step = onboarding.next_step(db, state)
+    if step is None:
+        onboarding.finish(db, state)
+        await query.edit_message_text(
+            messages.onboarding_done_text() + "\n\n" + messages.WELCOME_TEXT
+        )
+        return
+    await query.edit_message_text(
+        messages.onboarding_step_text(step),
+        reply_markup=messages.onboarding_step_markup(step),
+    )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/start — dashboard welcome; or the setup wizard when the DB is fresh.
+
+    Auto-runs onboarding on a first-ever run (empty DB). Once a setup was
+    completed, /start is the plain welcome. A setup that was begun but never
+    finished resumes at the first step still needing the user.
+    """
     if not await _authorized(update):
         return
-    await update.effective_message.reply_text(messages.WELCOME_TEXT)
+    message = update.effective_message
+    with SessionLocal() as db:
+        state = onboarding.read(db)
+        if state is None:
+            if onboarding.has_timetable(db):
+                # Populated DB that predates onboarding — treat as set up.
+                onboarding.set_up(db)
+                await message.reply_text(messages.WELCOME_TEXT)
+                return
+            onboarding.begin(db)
+            await _onboarding_present(db, message, intro=True)
+            return
+        if state.get("finished"):
+            await message.reply_text(messages.WELCOME_TEXT)
+            return
+        await _onboarding_present(db, message)
+
+
+async def setup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/setup — (re)run the onboarding wizard from the top.
+
+    Existing data is kept; steps already satisfied are auto-skipped, so the
+    wizard lands on the first thing that still needs your input.
+    """
+    if not await _authorized(update):
+        return
+    with SessionLocal() as db:
+        onboarding.begin(db)
+        await _onboarding_present(db, update.effective_message)
 
 
 async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -320,12 +393,14 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Abort a pending /scan flow, an armed idea edit, or a gap-plan ask."""
+    """Abort a pending /scan flow, an armed idea edit, a gap-plan ask, or the
+    onboarding custom-target capture."""
     if not await _authorized(update):
         return
     scan_flow.cancel(update.effective_chat.id)
     idea_flow.cancel(update.effective_chat.id)
     gap_plan_flow.cancel(update.effective_chat.id)
+    onboarding.cancel(update.effective_chat.id)
     await update.effective_message.reply_text(messages.scan_cancelled_text())
 
 
@@ -592,8 +667,9 @@ async def _send_idea(message, idea) -> None:
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Plain text is consumed ONLY by an armed interaction — nothing else.
 
-    1. An armed idea edit (the ✏️ button) rewrites that idea.
-    2. A pending gap-plan ask (Slice M) captures the reply as the user's own
+    1. An armed onboarding custom-target capture reads a number (1–100).
+    2. An armed idea edit (the ✏️ button) rewrites that idea.
+    3. A pending gap-plan ask (Slice M) captures the reply as the user's own
        plan for that gap — never a suggestion, never auto-saved otherwise.
     Commands don't reach this handler (PTB routes them first; registered
     with ~filters.COMMAND).
@@ -603,6 +679,25 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     chat_id = update.effective_chat.id
     text = (update.message.text or "").strip()
     if not text:
+        return
+    if onboarding.awaiting_target(chat_id):
+        match = re.fullmatch(r"(\d{1,3})\s*%?", text)
+        if match is None or not 1 <= int(match.group(1)) <= 100:
+            await update.effective_message.reply_text(
+                messages.onboarding_custom_target_prompt_text()
+            )
+            return
+        target = int(match.group(1))
+        onboarding.target_received(chat_id)
+        with SessionLocal() as db:
+            set_target_all(db, float(target))
+            state = onboarding.read(db)
+            onboarding.mark_target_done(db, state)
+        await update.effective_message.reply_text(
+            messages.onboarding_target_set_text(target)
+        )
+        with SessionLocal() as db:
+            await _onboarding_present(db, update.effective_message)
         return
     editing = idea_flow.editing_idea(chat_id)
     if editing is not None:
@@ -976,6 +1071,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _handle_scan_callback(query, data)
     elif data.startswith("calscan:"):
         await _handle_calscan_callback(query, data)
+    elif data.startswith("onb:"):
+        await _handle_onboarding_callback(query, data)
     elif data.startswith("idea:"):
         await _handle_idea_callback(query, data)
 
@@ -1134,6 +1231,45 @@ async def _handle_calscan_callback(query, data: str) -> None:
     else:  # cancel
         calendar_scan_flow.cancel(chat_id)
         await query.edit_message_text(messages.scan_cancelled_text())
+
+
+async def _handle_onboarding_callback(query, data: str) -> None:
+    """Wizard buttons: onb:<done|skip|target>:<step> — verify against the DB,
+    advance, or arm the custom-target capture."""
+    parts = data.split(":")
+    if len(parts) != 3:
+        return  # stale or malformed — ignore silently
+    _prefix, action, step = parts
+    chat_id = query.message.chat.id
+
+    with SessionLocal() as db:
+        state = onboarding.read(db)
+        if state is None:
+            await query.edit_message_text(
+                "That wizard session is gone — tap /start or /setup to begin again."
+            )
+            return
+        if action == "done":
+            if not onboarding.step_satisfied(db, state, step):
+                await query.edit_message_text(
+                    messages.onboarding_verify_fail_text(step)
+                )
+                return
+        elif action == "skip":
+            onboarding.mark_skipped(db, state, step)
+        elif action == "target" and step == "custom":
+            onboarding.await_target(chat_id)
+            await query.edit_message_text(
+                messages.onboarding_custom_target_prompt_text()
+            )
+            return
+        elif action == "target" and step == "keep":
+            set_target_all(db, 75.0)
+            state = onboarding.read(db)
+            onboarding.mark_target_done(db, state)
+        else:
+            return  # unknown action — ignore silently
+        await _onboarding_advance(db, query)
 
 
 # --- manual timetable editing (/edit) ---------------------------------------

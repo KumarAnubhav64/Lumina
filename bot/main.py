@@ -266,6 +266,7 @@ def build_app() -> Application:
     application.add_handler(CommandHandler("docs", handlers.docs))
     application.add_handler(CommandHandler("vault", handlers.vault))
     application.add_handler(CommandHandler("why", handlers.why))
+    application.add_handler(CommandHandler("setup", handlers.setup))
     # Unhandled text is only ever consumed by an armed idea edit (✏️ button);
     # saving ideas is command-gated (/idea <text>, /idea photo) — never
     # automatic. Commands are excluded — PTB routes them to their handlers.

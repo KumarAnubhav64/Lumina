@@ -1135,3 +1135,126 @@ def weekly_digest_text(digest: WeeklyDigest) -> str:
 
 def export_empty_text() -> str:
     return "No attendance logged yet — nothing to export."
+
+
+# --- onboarding (/start first run · /setup wizard) --------------------------
+
+# Text/markup builders are keyed by step name; the wizard's presentation
+# order lives in bot/onboarding.py (STEPS).
+
+
+def onboarding_intro_text() -> str:
+    return (
+        "I'm new here and my memory is empty. Let's set me up so I can plan "
+        "your days, watch attendance risk, and dig into your facts.\n\n"
+        "It's a quick wizard — 4 steps, only your timetable is mandatory. "
+        "You can also skip optional steps now and add them later."
+    )
+
+
+def onboarding_step_text(step: str) -> str:
+    if step == "timetable":
+        return (
+            "Step 1 of 4 — 📅 Your timetable (required)\n\n"
+            "Lumina runs on your weekly classes. Add them one of two ways:\n\n"
+            "  1. 📷 Snap a photo of your timetable:\n"
+            "     /scan — then send the picture.\n"
+            "  2. ⌨️ Add classes by hand:\n"
+            "     /timetable edit — then follow the prompts.\n\n"
+            "Add at least one subject with its weekly classes, then tap "
+            "“I've set my timetable”."
+        )
+    if step == "targets":
+        return (
+            "Step 2 of 4 — 🎯 Attendance targets (optional)\n\n"
+            "I track attendance risk for every subject against a target. "
+            "The default is 75% — keep it, or set a custom target for all "
+            "your subjects (e.g. 80% for competitive-exam prep)."
+        )
+    if step == "goals":
+        return (
+            "Step 3 of 4 — ⏱ Daily goals (optional)\n\n"
+            "Daily goals tell me how much time to spend on each activity so "
+            "I can build a daily plan.\n\n"
+            "  /goal add <name> <minutes>\n\n"
+            "  Example: /goal add DSA 180\n\n"
+            "Add a goal or two, then tap “Done”. Prefer to skip? Tap “Skip”."
+        )
+    if step == "academic":
+        return (
+            "Step 4 of 4 — 📌 Exams & calendar (optional)\n\n"
+            "I'll count down to your exams and watch for clashes once I know "
+            "the dates:\n\n"
+            "  /academic exam add — exam countdown\n"
+            "  /academic calendar add — holidays, events, deadlines\n\n"
+            "Add any that matter, then tap “Done”. Or tap “Skip” — you can "
+            "add them anytime with /academic."
+        )
+    raise ValueError(f"Unknown onboarding step: {step!r}")
+
+
+def onboarding_step_markup(step: str) -> InlineKeyboardMarkup:
+    if step == "timetable":
+        rows = [
+            [InlineKeyboardButton("✓ I've set my timetable", callback_data="onb:done:timetable")]
+        ]
+    elif step == "targets":
+        rows = [
+            [
+                InlineKeyboardButton("75% — keep default", callback_data="onb:target:keep"),
+                InlineKeyboardButton("Custom…", callback_data="onb:target:custom"),
+            ],
+            [InlineKeyboardButton("Skip →", callback_data="onb:skip:targets")],
+        ]
+    else:
+        rows = [
+            [
+                InlineKeyboardButton("✓ Done", callback_data=f"onb:done:{step}"),
+                InlineKeyboardButton("Skip →", callback_data=f"onb:skip:{step}"),
+            ]
+        ]
+    return InlineKeyboardMarkup(rows)
+
+
+def onboarding_verify_fail_text(step: str) -> str:
+    if step == "timetable":
+        return (
+            "I don't see any classes yet. 📷 Send a timetable photo with "
+            "/scan, or add classes with /timetable edit — then tap the "
+            "button again."
+        )
+    if step == "goals":
+        return (
+            "I don't see any daily goals yet. Add one with\n"
+            "  /goal add <name> <minutes>\n"
+            "then tap “Done” again — or tap “Skip” to move on."
+        )
+    if step == "academic":
+        return (
+            "I don't see any exams or calendar events yet. Add them with\n"
+            "  /academic exam add\n"
+            "  /academic calendar add\n"
+            "then tap “Done” again — or tap “Skip” to move on."
+        )
+    raise ValueError(f"Unknown onboarding step: {step!r}")
+
+
+def onboarding_custom_target_prompt_text() -> str:
+    return (
+        "Send one number between 1 and 100 — I'll use it as the attendance "
+        "target for every subject.\n\n"
+        "  Example: 80\n\n"
+        "Or tap /cancel to abort."
+    )
+
+
+def onboarding_target_set_text(target: float) -> str:
+    return f"🎯 Done — attendance target set to {target:.0f}% for all subjects."
+
+
+def onboarding_done_text() -> str:
+    return (
+        "✅ All set — I'm ready to go!\n\n"
+        "From now on /start opens your dashboard. Here's what I can do:"
+    )
+

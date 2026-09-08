@@ -24,7 +24,9 @@ from models.academic import (
     SubjectCoverage,
     TimetableSlot,
 )
+from models.activity import DailyActivity
 from models.base import Base
+from models.calendar import CalendarEvent
 
 
 class _Reply:
@@ -122,11 +124,31 @@ def seed_subject(session, name="DBMS", code="DBMS301", present=0, absent=0):
     return subj
 
 
+def seed_timetable(session, name="DBMS", code="DBMS301"):
+    """A subject with one weekly class — what onboarding's timetable gate checks."""
+    subj = Subject(name=name, code=code, target_attendance_percentage=75.0)
+    session.add(subj)
+    session.flush()
+    session.add(
+        TimetableSlot(
+            subject_id=subj.id,
+            day_of_week=DayOfWeek.MONDAY,
+            start_time=time(9, 0),
+            end_time=time(10, 0),
+        )
+    )
+    session.commit()
+    return subj
+
+
 class TestBasicCommands:
     def test_start(self, db):
+        # A fresh (empty) DB auto-runs the onboarding wizard instead of the welcome.
         u = make_update()
         run(handlers.start(u, FakeContext()))
-        assert u.effective_message.sent_text == messages.WELCOME_TEXT
+        text = u.effective_message.sent_text
+        assert messages.onboarding_intro_text() in text
+        assert "timetable (required)" in text
 
     def test_report_empty(self, db):
         u = make_update()
@@ -166,6 +188,119 @@ class TestBasicCommands:
         u = make_update()
         run(handlers.start(u, FakeContext()))
         assert "allowlist" in u.effective_message.sent_text.lower()
+
+
+class TestOnboarding:
+    """The /start + /setup wizard: steps, DB verification, resume, finish.
+
+    Each test uses its own chat id so an in-memory capture armed in one test
+    can never swallow text meant for another.
+    """
+
+    def _tap(self, data, chat_id):
+        u = make_update(data=data, chat_id=chat_id)
+        run(handlers.handle_callback(u, FakeContext()))
+        return u.callback_query
+
+    def test_wizard_walks_all_steps_to_finish(self, db):
+        chat = 701
+        run(handlers.setup(make_update(chat_id=chat), FakeContext()))
+
+        # Step 1 — timetable is required: Done is refused until a class exists.
+        q = self._tap("onb:done:timetable", chat)
+        assert messages.onboarding_verify_fail_text("timetable") == q.edited_text
+        with db() as s:
+            seed_timetable(s)
+        q = self._tap("onb:done:timetable", chat)
+        assert "Step 2 of 4" in q.edited_text
+
+        # Step 2 — attendance target: keep the default.
+        q = self._tap("onb:target:keep", chat)
+        assert "Step 3 of 4" in q.edited_text
+
+        # Step 3 — daily goals (optional): Done refused, Skip advances.
+        q = self._tap("onb:done:goals", chat)
+        assert messages.onboarding_verify_fail_text("goals") == q.edited_text
+        q = self._tap("onb:skip:goals", chat)
+        assert "Step 4 of 4" in q.edited_text
+
+        # Step 4 — exams & calendar (optional): same pattern.
+        q = self._tap("onb:done:academic", chat)
+        assert messages.onboarding_verify_fail_text("academic") == q.edited_text
+        q = self._tap("onb:skip:academic", chat)
+        assert messages.onboarding_done_text() in q.edited_text
+        assert "/today" in q.edited_text  # the welcome rides along
+
+        # Once finished, /start is the plain welcome.
+        u = make_update(chat_id=chat)
+        run(handlers.start(u, FakeContext()))
+        assert u.effective_message.sent_text == messages.WELCOME_TEXT
+
+    def test_start_resumes_incomplete_wizard(self, db):
+        chat = 702
+        with db() as s:
+            seed_timetable(s)
+        run(handlers.setup(make_update(chat_id=chat), FakeContext()))
+        self._tap("onb:done:timetable", chat)  # land on targets, don't finish
+
+        u = make_update(chat_id=chat)
+        run(handlers.start(u, FakeContext()))
+        assert "Step 2 of 4" in u.effective_message.sent_text
+
+    def test_populated_db_start_is_welcome_without_wizard(self, db):
+        # A DB that predates onboarding (data, but no wizard state) is treated
+        # as set up — never forced through the wizard.
+        chat = 703
+        with db() as s:
+            seed_timetable(s)
+        u = make_update(chat_id=chat)
+        run(handlers.start(u, FakeContext()))
+        assert u.effective_message.sent_text == messages.WELCOME_TEXT
+
+    def test_done_steps_auto_skip_when_data_exists(self, db):
+        # Goals/calendar already present are satisfied: the wizard flies past
+        # them and only asks about the target.
+        chat = 704
+        with db() as s:
+            seed_timetable(s)
+            s.add(DailyActivity(name="DSA", minutes_per_day=180))
+            s.add(CalendarEvent(event_date=date(2026, 3, 1), title="Holiday", kind="HOLIDAY"))
+            s.commit()
+        run(handlers.setup(make_update(chat_id=chat), FakeContext()))
+        q = self._tap("onb:target:keep", chat)
+        assert messages.onboarding_done_text() in q.edited_text  # nothing left to ask
+
+    def test_custom_target_text_capture(self, db):
+        chat = 705
+        with db() as s:
+            seed_timetable(s)
+        run(handlers.setup(make_update(chat_id=chat), FakeContext()))
+        self._tap("onb:done:timetable", chat)
+        q = self._tap("onb:target:custom", chat)
+        assert q.edited_text == messages.onboarding_custom_target_prompt_text()
+
+        u = make_update(text="85", chat_id=chat)
+        run(handlers.handle_text(u, FakeContext()))
+        assert "Step 3 of 4" in u.effective_message.sent_text  # wizard advanced
+        with db() as s:
+            assert s.query(Subject).first().target_attendance_percentage == 85.0
+
+    def test_invalid_custom_target_keeps_capture_armed(self, db):
+        chat = 706
+        with db() as s:
+            seed_timetable(s)
+        run(handlers.setup(make_update(chat_id=chat), FakeContext()))
+        self._tap("onb:done:timetable", chat)
+        self._tap("onb:target:custom", chat)
+
+        for bad in ("banana", "150", "0"):
+            u = make_update(text=bad, chat_id=chat)
+            run(handlers.handle_text(u, FakeContext()))
+            assert u.effective_message.sent_text == messages.onboarding_custom_target_prompt_text()
+        with db() as s:
+            assert s.query(Subject).first().target_attendance_percentage == 75.0
+        # /cancel disarms the capture.
+        run(handlers.cancel(make_update(chat_id=chat), FakeContext()))
 
 
 class TestAskAndWhy:

@@ -44,6 +44,9 @@ COMMANDS: tuple[BotCommand, ...] = (
 
 # Hidden aliases — old flat names that still work (registered in bot/main.py)
 # but are not advertised, so the surface stays small. Maps old → umbrella.
+# "setup" is the exception: not an old name but a deliberately hidden helper
+# — it (re)enters the start umbrella's onboarding wizard, and is kept out of
+# the menu because the 11-command surface is full by design.
 ALIASES: dict[str, str] = {
     "status": "today",
     "report": "today",
@@ -61,6 +64,7 @@ ALIASES: dict[str, str] = {
     "docs": "idea",
     "vault": "idea",
     "why": "ask",
+    "setup": "start",
 }
 
 # Telegram's limits (Bot API): name 1-32 chars (a-z0-9_); description 1-256.

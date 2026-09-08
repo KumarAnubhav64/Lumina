@@ -36,6 +36,18 @@ def find_subject(db: Session, arg: str) -> Subject | None:
     )
 
 
+def set_target_all(db: Session, target: float) -> int:
+    """Apply the same target attendance % to every subject; returns count updated."""
+    if not 1 <= target <= 100:
+        raise ValueError("target must be between 1 and 100")
+    subjects = list(db.query(Subject).all())
+    for subject in subjects:
+        subject.target_attendance_percentage = target
+    db.commit()
+    return len(subjects)
+
+
+
 def counts_for_subject(db: Session, subject: Subject) -> tuple[int, int]:
     """(present, held) — held counts PRESENT + ABSENT only; CANCELLED/EXCUSED don't count."""
     logs = db.query(AttendanceLog).filter(AttendanceLog.subject_id == subject.id).all()
