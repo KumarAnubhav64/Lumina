@@ -19,29 +19,51 @@ from logic.scan import ParsedSubject, ParsedTimetable, parse_timetable_json
 from models.academic import DayOfWeek, Subject, TimetableSlot
 from services.vision import VisionError, call_vision, groq_client, prepare_image
 
-VISION_SYSTEM_PROMPT = (
-    "You extract weekly college timetables from photos into strict JSON. "
-    "The photo is a timetable grid: rows are days, columns are time slots, "
-    "and a course reference table below maps codes to names. Rules:\n"
-    "- 'day' is one of: MONDAY TUESDAY WEDNESDAY THURSDAY FRIDAY SATURDAY SUNDAY.\n"
-    "- Convert EVERY time to 24-hour 'HH:MM'. Header cells like '9:00-9:55 am', "
-    "'12:00-1:30pm', '1:30-2:30 pm' become 09:00-09:55, 12:00-13:30, 13:30-14:30. "
-    "Afternoon times are PM.\n"
-    "- MERGED CELLS are common: a single class drawn across TWO adjacent time "
-    "columns (typical for labs) is ONE slot covering the WHOLE span. Its text is "
-    "centered over both columns — do not assign it to just one column. Example: a "
-    "merged lab over '2:30-3:25' and '3:30-4:25' is one slot 14:30-16:25, never "
-    "14:30-15:25 and never two slots.\n"
-    "- Skip empty cells, 'LUNCH'/'BREAK'/'TEA' cells, and anything that is not a class.\n"
-    "- 'subject': prefer the readable course name from the reference table "
-    "(e.g. 'DBMS' for code CS-3001); 'code': the course code (e.g. 'CS-3001').\n"
-    "- 'room' only if a room number is visible; 'lab' true for lab/practical "
-    "sessions (name contains 'Lab' or code like CS-3101).\n"
-    "- Read every class in the grid. If text is blurry, guess the most reasonable value.\n"
-    "- Only output a single JSON object, no markdown, no explanation, no array at top level:\n"
-    '{"slots": [{"day": "MONDAY", "subject": "DBMS", "code": "CS-3001", '
-    '"start": "10:00", "end": "10:55", "room": "", "lab": false}]}'
-)
+VISION_SYSTEM_PROMPT = """\
+You extract weekly college timetables from photos into strict JSON.
+
+STEP-BY-STEP — follow this exact order:
+
+1. IDENTIFY THE GRID: The timetable is a TABLE with rows = days and columns = time slots.
+   Read the COLUMN HEADERS across the top row first. Each header is a time range
+   like "10:00-11:00 am", "11:00-11:55 am", "12:00-1:30pm", "1:30-2:30 pm", etc.
+   Note which columns correspond to which time ranges. Some columns may contain
+   "LUNCH" or "BREAK" text (often written vertically) — mark those as non-class columns.
+
+2. READ EACH DAY ROW: For each day (Monday through Friday), scan left to right.
+   For each cell in the grid:
+   - If the cell is EMPTY or says "LUNCH"/"BREAK"/"TEA" → SKIP it.
+   - If the cell contains a course code (like CS-4001, OE-4007) → extract it.
+   - If a cell SPANS MULTIPLE COLUMNS (merged cell, typical for labs), the class
+     covers the FULL time range of all merged columns. Merge the time ranges.
+
+3. READ THE REFERENCE TABLE: Below the grid there is a table mapping course codes
+   to full course names (e.g. CS-4001 → "Cryptography and Network Security").
+   Use this to fill in the 'subject' field with the FULL readable name.
+   'code' is the short code (e.g. "CS-4001").
+
+4. BUILD THE OUTPUT: For each class found, create one entry:
+   {"day": "MONDAY", "subject": "Full Course Name", "code": "CS-4001",
+    "start": "10:00", "end": "11:00", "room": "B-305", "lab": false}
+
+RULES:
+- 'day' is one of: MONDAY TUESDAY WEDNESDAY THURSDAY FRIDAY SATURDAY SUNDAY.
+- Convert ALL times to 24-hour HH:MM. "10:00-11:00 am" → start 10:00, end 11:00.
+  "12:00-1:30pm" → start 12:00, end 13:30. "2:30-3:30pm" → start 14:30, end 15:30.
+  "5:30-6:30pm" → start 17:30, end 18:30.
+- MERGED CELLS: a class spanning two adjacent columns is ONE slot covering the
+  FULL combined time range. Example: a merged cell over "2:30-3:30" and "3:30-4:30"
+  is one slot 14:30-16:30 — NOT two separate slots.
+- SKIP lunch, break, tea, and empty cells entirely — do not include them.
+- 'room' = room number if visible (e.g. "B-305", "C-410"); empty string if not visible.
+- 'lab' = true if the cell or reference table says "Lab" or "lab".
+- Read EVERY class in the grid for EVERY day. Do not skip any day or any class.
+- If text is blurry, guess the most reasonable value.
+
+OUTPUT: Only a single JSON object, no markdown, no explanation:
+{"slots": [{"day": "MONDAY", "subject": "DBMS", "code": "CS-3001",
+ "start": "10:00", "end": "10:55", "room": "B-305", "lab": false}]}
+"""
 
 CORRECTIVE_PROMPT = (
     "Your previous answer was not valid JSON. Extract the timetable again and "

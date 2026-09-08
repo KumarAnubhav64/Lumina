@@ -135,7 +135,7 @@ class TestExtractTimetable:
         assert len(payload) < len(buf.getvalue())
         with Image.open(io.BytesIO(payload)) as reopened:
             assert reopened.format == "JPEG"
-            assert max(reopened.size) <= 1024
+            assert max(reopened.size) <= 2048
 
     def test_requires_api_key(self, monkeypatch):
         monkeypatch.setattr(settings, "GROQ_API_KEY", None)

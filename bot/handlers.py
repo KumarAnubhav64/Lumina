@@ -38,6 +38,7 @@ from services.activity_service import (
     list_activities,
     plan_for_day,
     remove_activity as delete_activity,
+
 )
 from services.assistant_service import add_message, build_world_state, recent_messages
 from services.attendance_service import (
@@ -67,6 +68,7 @@ from services.idea_service import (
     update_idea,
 )
 from services.recommend_service import build_situation
+from services.pdf_converter import PDFError, pdf_to_image
 from services.scan_service import ScanError, apply_timetable, extract_timetable, match_subjects
 from services.timetable_edit_service import clear_timetable, delete_slot, list_slots, upsert_slot
 from services.timetable_service import (
@@ -473,7 +475,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     # An /idea photo capture is armed — save the photo (and caption) as an idea.
     idea_flow.photo_received(chat_id)
-    photo = update.message.photo[-1]  # largest size
+    photo = update.message.photo[-1]
     caption = (update.message.caption or "").strip()
     with SessionLocal() as db:
         idea = create_idea(db, chat_id, caption, photo_file_id=photo.file_id)
@@ -482,6 +484,75 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         messages.idea_saved_text(idea_id),
         reply_markup=messages.idea_saved_markup(idea_id),
     )
+
+
+async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Process a PDF document when a flow (scan, calendar scan) is awaiting input.
+
+    Converts the first page of the PDF to an image and feeds it through the
+    same vision pipeline as a photo.  Non-PDF documents are ignored."""
+    if not await _authorized(update):
+        return
+    chat_id = update.effective_chat.id
+    awaiting_scan = scan_flow.awaiting_photo(chat_id)
+    awaiting_calendar = calendar_scan_flow.awaiting_photo(chat_id)
+    if not awaiting_scan and not awaiting_calendar:
+        return
+
+    doc = update.message.document
+    if not doc or not doc.file_name or not doc.file_name.lower().endswith(".pdf"):
+        return  # not a PDF — ignore
+
+    file = await context.bot.get_file(doc.file_id)
+    pdf_bytes = bytes(await file.download_as_bytearray())
+
+    try:
+        image_bytes, mime = pdf_to_image(pdf_bytes)
+    except PDFError as exc:
+        if awaiting_scan:
+            scan_flow.retry(chat_id)
+        else:
+            calendar_scan_flow.retry(chat_id)
+        await update.effective_message.reply_text(
+            messages.scan_failed_text(str(exc)) + "\n\nSend another file, or /cancel."
+        )
+        return
+
+    if awaiting_calendar:
+        calendar_scan_flow.photo_received(chat_id)
+        try:
+            events = extract_calendar(image_bytes, mime=mime)
+        except CalendarScanError as exc:
+            calendar_scan_flow.retry(chat_id)
+            await update.effective_message.reply_text(
+                messages.scan_failed_text(str(exc)) + "\n\nSend another file, or /cancel."
+            )
+            return
+        calendar_scan_flow.store(chat_id, events)
+        await update.effective_message.reply_text(
+            messages.calendar_scan_preview_text(events),
+            reply_markup=messages.calendar_scan_preview_markup(),
+        )
+        return
+
+    if awaiting_scan:
+        scan_flow.photo_received(chat_id)
+        try:
+            parsed = extract_timetable(image_bytes, mime=mime)
+        except ScanError as exc:
+            scan_flow.retry(chat_id)
+            await update.effective_message.reply_text(
+                messages.scan_failed_text(str(exc)) + "\n\nSend another file, or /cancel."
+            )
+            return
+        with SessionLocal() as db:
+            preview = match_subjects(db, parsed)
+        scan_flow.store(chat_id, parsed, preview)
+        await update.effective_message.reply_text(
+            messages.scan_preview_text(parsed, preview),
+            reply_markup=messages.scan_preview_markup(),
+        )
+        return
 
 
 _DURATION_RE = re.compile(r"^(\d+)(h|hr|hrs|min|m)?$", re.IGNORECASE)

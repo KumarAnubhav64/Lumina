@@ -65,7 +65,7 @@ def prepare_image(image_bytes: bytes, mime: str = "image/jpeg") -> tuple[bytes, 
         # not transpose). Real photos are the whole point of these features.
         image = ImageOps.exif_transpose(image)
         image = image.convert("RGB")
-        image.thumbnail((1024, 1024), Image.LANCZOS)
+        image.thumbnail((2048, 2048), Image.LANCZOS)
         out = io.BytesIO()
         image.save(out, format="JPEG", quality=85)
         return out.getvalue(), "image/jpeg"

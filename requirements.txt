@@ -89,6 +89,8 @@ pydantic==2.12.5
     #   lumina
 pydantic-core==2.41.5
     # via pydantic
+pymupdf==1.28.2
+    # via lumina
 python-dotenv==1.2.1
     # via lumina
 python-telegram-bot==20.7
