@@ -17,7 +17,7 @@ class Settings:
     # Asia/Kolkata (IST), UTC, America/Los_Angeles.
     TIMEZONE: str = os.getenv("TIMEZONE") or "Asia/Kolkata"
     # Multimodal model used to extract a timetable from a photo (/scan).
-    GROQ_VISION_MODEL: str = os.getenv("GROQ_VISION_MODEL") or "qwen/qwen3.6-27b"
+    GROQ_VISION_MODEL: str = os.getenv("GROQ_VISION_MODEL") or "qwen/qwen3.8-27b"
     # Comma-separated Telegram user ids allowed to use the bot (single-user MVP).
     ALLOWED_CHAT_IDS: list[int] = [
         int(x.strip()) for x in os.getenv("ALLOWED_CHAT_IDS", "").split(",") if x.strip()
